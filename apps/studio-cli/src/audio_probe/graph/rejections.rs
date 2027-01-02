@@ -53,6 +53,59 @@ impl Trace {
         });
     }
 
+    // Compare positions after capture. Repeated or reversed starts can describe
+    // the same frames, including PCM already supplied by an accepted packet.
+    pub(super) fn mix_overlap(
+        &self,
+        origin: u64,
+        expected: u64,
+        rejected: u64,
+        raw_frames: u64,
+        missing: u64,
+        losses: &[std::ops::Range<u64>],
+    ) -> Option<(u64, u64)> {
+        if self.omitted != 0 || self.rows.len() as u64 != rejected {
+            return None;
+        }
+        let end = origin.checked_add(expected)?;
+        let mut cursor = origin;
+        let mut total = 0;
+        for loss in losses {
+            if loss.start < cursor || loss.is_empty() || loss.end > end {
+                return None;
+            }
+            total += loss.end - loss.start;
+            cursor = loss.end;
+        }
+        if total != missing {
+            return None;
+        }
+        let mut rows: Vec<_> = self.rows.iter().collect();
+        rows.sort_unstable_by_key(|row| row.first);
+        cursor = origin;
+        let mut raw = 0u64;
+        let mut positions = 0;
+        let mut overlap = 0;
+        for row in rows {
+            raw = raw.checked_add(row.frames)?;
+            let start = row.first.max(cursor);
+            let stop = row.first.checked_add(row.frames)?.min(end);
+            if start >= stop {
+                continue;
+            }
+            positions += stop - start;
+            let first = losses.partition_point(|loss| loss.end <= start);
+            for loss in &losses[first..] {
+                if loss.start >= stop {
+                    break;
+                }
+                overlap += stop.min(loss.end) - start.max(loss.start);
+            }
+            cursor = stop;
+        }
+        (raw == raw_frames).then_some((positions, overlap))
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str, origin: u64) -> io::Result<()> {
         writeln!(
             out,
@@ -171,6 +224,79 @@ mod tests {
     }
 
     #[test]
+    fn mix_overlap_counts_unique_positions_inside_the_recording() {
+        let mut trace = Trace::enabled();
+        for (i, start) in [38, 12, 22, 12, 52, 0].into_iter().enumerate() {
+            trace.observe(i as u64, false, &Stats::test_boundary(clock(900), start, 12));
+        }
+        // Clipped union [16, 34) and [38, 48). The loss at [34, 38)
+        // touches both ranges without covering any rejected positions.
+        assert_eq!(
+            trace.mix_overlap(16, 32, 6, 72, 13, &[16..20, 34..38, 43..48]),
+            Some((28, 9))
+        );
+        assert_eq!(trace.mix_overlap(16, 32, 6, 72, 0, &[]), Some((28, 0)));
+        assert_eq!(trace.mix_overlap(80, 10, 6, 72, 0, &[]), Some((0, 0)));
+        assert_eq!(trace.rows[0].first, 38);
+    }
+
+    #[test]
+    fn mix_overlap_requires_complete_consistent_ranges_and_totals() {
+        let mut trace = Trace::enabled();
+        trace.observe(0, false, &Stats::test_boundary(clock(900), 16, 10));
+        assert_eq!(trace.mix_overlap(16, 32, 2, 10, 0, &[]), None);
+        assert_eq!(trace.mix_overlap(16, 32, 1, 9, 0, &[]), None);
+        assert_eq!(trace.mix_overlap(16, 32, 1, 10, 1, &[]), None);
+        assert_eq!(trace.mix_overlap(u64::MAX, 1, 1, 10, 0, &[]), None);
+        for losses in [[16..19, 18..21], [15..18, 18..21], [17..20, 46..49]] {
+            assert_eq!(trace.mix_overlap(16, 32, 1, 10, 6, &losses), None);
+        }
+        trace.rows[0].first = u64::MAX;
+        assert_eq!(trace.mix_overlap(16, 32, 1, 10, 0, &[]), None);
+    }
+
+    #[test]
+    fn report_a_repeated_start_even_when_the_mix_has_no_loss() {
+        use super::super::super::AudioReport;
+        use super::super::recording_waits;
+
+        let mut report = AudioReport {
+            expected: 480,
+            rates: Default::default(),
+            resampling: Default::default(),
+            levels: Default::default(),
+            stats: Default::default(),
+            skips: Default::default(),
+            gaps: Default::default(),
+            late: Default::default(),
+        };
+        report.levels.received = [480, 480];
+        report.levels.origin = Some(40);
+        let source = &mut report.stats[1];
+        source.rejected = 1;
+        source.rejected_frames = 128;
+        let edge = Stats::test_boundary(clock(500), 40, 128);
+        let trace = &mut source.dispatch.graph.rejections;
+        trace.observe(0, true, &edge);
+        trace.observe(1, false, &edge);
+        let mut out = Vec::new();
+        recording_waits(&mut out, &report).unwrap();
+        assert_eq!(
+            out,
+            b"Microphone rejected packet overlap unavailable (incomplete trace).\n"
+        );
+        report.levels.input_masks = Some(std::array::from_fn(|_| {
+            studio_core::audio::SharedGaps::traced_input()
+        }));
+        out.clear();
+        recording_waits(&mut out, &report).unwrap();
+        assert_eq!(
+            out,
+            b"Microphone rejected packets covered 128 distinct frame positions within the recording. Of these, 0 were missing from this input in the mix.\n"
+        );
+    }
+
+    #[test]
     fn rejection_trace_has_its_own_limit_and_signed_empty_offsets() {
         let mut trace = Trace::enabled();
         let mut edge = Stats::test_boundary(clock(900), 512, 128);
@@ -186,6 +312,7 @@ mod tests {
         assert_eq!(trace.rows.len(), MAX_GAPS);
         assert_eq!(trace.omitted, 2);
         assert_eq!(trace.omitted_frames, 256);
+        assert_eq!(trace.mix_overlap(0, 1024, 64, 8192, 0, &[]), None);
         let mut out = Vec::new();
         trace.write(&mut out, "microphone", 0).unwrap();
         let text = String::from_utf8(out).unwrap();
