@@ -458,13 +458,18 @@ fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
 fn worker_change(previous: Saved, current: Saved) -> Option<String> {
     if previous.short_audio_slice == current.short_audio_slice {
         let (before, after) = comparable_packets(previous, current)?;
-        // With unchanged packets, compare scheduling only if the saved
-        // gap rate changed. Count overlap once and compare before rounding.
-        if before == after
-            && u128::from(previous.distinct()?) * u128::from(current.frames)
-                == u128::from(current.distinct()?) * u128::from(previous.frames)
-        {
-            return None;
+        // Equal combined rates can hide a change in which input lost samples.
+        if before == after {
+            let same = |a: u64, b: u64| {
+                u128::from(a) * u128::from(current.frames)
+                    == u128::from(b) * u128::from(previous.frames)
+            };
+            if same(previous.distinct()?, current.distinct()?)
+                && same(previous.holes[0], current.holes[0])
+                && same(previous.holes[1], current.holes[1])
+            {
+                return None;
+            }
         }
     }
     // Never substitute lifetime counters when either post-preview sample is missing.
@@ -1337,7 +1342,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
-    fn fixed_packets_compare_worker_when_distinct_loss_rate_changes() {
+    fn fixed_packets_compare_worker_when_any_saved_gap_rate_changes() {
         use std::time::Duration;
         use studio_platform::linux::audio::DispatchTiming;
 
@@ -1359,7 +1364,20 @@ mod tests {
             }),
             ..a
         };
-        assert!(worker_change(a, b).is_none());
+        // Both takes lose the same fraction of the mix. The second take
+        // loses half as much on each individual input and has no overlap.
+        assert!(report(a, b).contains("Runnable wait down 1.00 ms/s"));
+        let mut scaled = Saved {
+            holes: [256, 256],
+            shared: 256,
+            ..b
+        };
+        assert!(worker_change(a, scaled).is_none());
+        scaled.holes[1] -= 1;
+        scaled.shared -= 1;
+        assert!(worker_change(a, scaled).is_some());
+        scaled.holes.swap(0, 1);
+        assert!(worker_change(a, scaled).is_some());
         b.shared = 128;
         assert!(report(a, b).contains("After preview  ·  Audio thread CPU down 5.00 ms/s"));
         assert!(report(b, a).contains("Runnable wait up 1.00 ms/s"));

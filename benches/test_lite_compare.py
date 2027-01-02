@@ -98,7 +98,7 @@ class PacketDuration(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     fixed_short_suggestions(bad, takes, (False, True), 960)
 
-    def test_fixed_packets_compare_only_changed_union_rates(self):
+    def test_fixed_packets_compare_changed_input_or_combined_rates(self):
         from lite_compare import packet_report
         sizes = [("128", "128")]*4
         counts = [48000, 96000]
@@ -109,7 +109,13 @@ class PacketDuration(unittest.TestCase):
         self.assertEqual(packet_report(raw+delta, sizes, counts, inputs), raw)
         with self.assertRaises(ValueError):
             packet_report(raw, sizes, counts, inputs)
-        inputs[1] = ("128", "128", "0")
+        # Equal combined rate with a different distribution of lost samples.
+        for sample in (("128", "128", "0"), ("256", "255", "255"), ("255", "256", "255")):
+            inputs[1] = sample
+            self.assertEqual(packet_report(raw+delta, sizes, counts, inputs), raw)
+            with self.assertRaises(ValueError):
+                packet_report(raw, sizes, counts, inputs)
+        inputs[1] = ("256", "256", "256")
         self.assertEqual(packet_report(raw, sizes, counts, inputs), raw)
 
     def test_duration_and_wait_come_from_observed_inputs(self):

@@ -520,8 +520,10 @@ def packet_report(text, packets, counts=(), inputs=()):
     if before == after:
         if len(counts) != 2 or len(inputs) != 2 or min(counts) <= 0:
             return text
-        rates = [Fraction(int(system)+int(mic)-int(shared), frames)
-                 for (system, mic, shared), frames in zip(inputs, counts, strict=True)]
+        # At fixed duration the two input rates and overlap determine the
+        # union, including cases where the losses move between inputs.
+        rates = [tuple(Fraction(int(count), frames) for count in fields)
+                 for fields, frames in zip(inputs, counts, strict=True)]
         return scheduling_change(text) if rates[0] != rates[1] else text
 
     def label(size):
