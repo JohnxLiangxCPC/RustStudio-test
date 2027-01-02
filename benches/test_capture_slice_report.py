@@ -304,6 +304,33 @@ class SliceSummary(TestCase):
         with self.assertRaises(ValueError):
             distance_counts(case, positions)
 
+    def test_shared_waits_reject_swapped_endpoint_pairs_even_with_identical_totals(self):
+        from capture_slice_report import distance_xruns
+        from copy import deepcopy
+        rows = {label: dict(system=0, microphone=0, shared=4) for label in ("inside", "far")}
+        items, shared = [], []
+        for label, change, wait in (("inside", "flat", "below"), ("far", "rise", "reached")):
+            items.append(dict(distance=label, system=change, microphone=change, frames=4))
+            shared.append(dict(mix_positions=dict(worker=4, after=8), worker_distances={label: 4},
+                               system=dict(wait=wait, xruns=change),
+                               microphone=dict(wait="below", xruns=change)))
+        take = dict(compact_skips=dict(xrun_distances=items), compact_shared=shared)
+        result = distance_xruns(take, rows)
+        self.assertEqual(result["shared_wait_inside_flat_below_below"], 4)
+        self.assertEqual(result["shared_wait_far_both_rise_reached_below"], 4)
+        for invalid in (None, {}, dict(inside=True), dict(inside=3), dict(inside=4, far=0), dict(other=4)):
+            case = deepcopy(take)
+            case["compact_shared"][0]["worker_distances"] = invalid
+            with self.assertRaises(ValueError):
+                distance_xruns(case, rows)
+        a, b = shared
+        a["worker_distances"], b["worker_distances"] = b["worker_distances"], a["worker_distances"]
+        with self.assertRaisesRegex(ValueError, "endpoint pairs"):
+            distance_xruns(take, rows)
+        del a["worker_distances"]
+        with self.assertRaises(ValueError):
+            distance_xruns(take, rows)
+
     def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
         from copy import deepcopy
 

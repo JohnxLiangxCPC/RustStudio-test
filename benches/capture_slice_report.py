@@ -269,6 +269,7 @@ def distance_xruns(take, rows):
         raise ValueError("invalid distance evidence")
     states = ("flat", "rise", "possible", "unknown", "no_gap", "multiple", None)
     seen = set()
+    partitions = Counter()
     channels, shared, result = Counter(), Counter(), Counter(distance_xrun_measured=1)
     for item in items:
         if not isinstance(item, dict) or set(item) != {"system", "microphone", "distance", "frames"}:
@@ -281,6 +282,7 @@ def distance_xruns(take, rows):
         seen.add((label, a, b))
         if a and b:
             shared[a, b] += n
+            partitions[label, a, b] += n
             channel = "shared"
             kind = ("both_rise" if a == b == "rise" else "system_rise" if a == "rise"
                     else "microphone_rise" if b == "rise" else "flat" if a == b == "flat" else "uncertain")
@@ -294,8 +296,30 @@ def distance_xruns(take, rows):
         return info["wait"] if info["wait"] in ("multiple", "no_gap") else info["xruns"]
 
     expected = Counter()
+    by_distance = Counter()
+    with_waits = any("worker_distances" in row for row in take["compact_shared"])
     for row in take["compact_shared"]:
-        expected[state(row["system"]), state(row["microphone"])] += row["mix_positions"].get("worker", 0)
+        a, b = (state(row[name]) for name in ("system", "microphone"))
+        frames = row["mix_positions"].get("worker", 0)
+        expected[a, b] += frames
+        if not with_waits:
+            continue
+        split = row.get("worker_distances")
+        if not isinstance(split, dict) or split.keys()-rows.keys():
+            raise ValueError("invalid shared distances")
+        check_counts(split)
+        if 0 in split.values() or sum(split.values()) != frames:
+            raise ValueError("shared distances disagree with worker coverage")
+        waits = [row[name]["wait"] for name in ("system", "microphone")]
+        if any(v not in ("reached", "below", "unavailable", "multiple", "no_gap") for v in waits):
+            raise ValueError("unexpected raw gap wait")
+        change = ("both_rise" if a == b == "rise" else "rise" if "rise" in (a, b)
+                  else "flat" if a == b == "flat" else "uncertain")
+        for label, n in split.items():
+            by_distance[label, a, b] += n
+            result[f"shared_wait_{label}_{change}_{waits[0]}_{waits[1]}"] += n
+    if with_waits and partitions != by_distance:
+        raise ValueError("shared distances disagree with endpoint pairs")
     if (shared != expected or any(channels[label, name] != n for label, row in rows.items()
                                   for name, n in row.items())):
         raise ValueError("distance observations disagree with shared counters or input losses")
@@ -308,6 +332,8 @@ def distance_counts(take, positions):
         return {}
     skips = take.get("compact_skips")
     has_evidence = skips is not None and "xrun_distances" in skips
+    if not has_evidence and any("worker_distances" in row for row in take.get("compact_shared", ())):
+        raise ValueError("shared distances without endpoint observations")
     if has_evidence and skips.get("distances") is None:
         raise ValueError("distance evidence without observed distances")
     if skips is None or "distances" not in skips:
