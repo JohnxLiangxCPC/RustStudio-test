@@ -374,6 +374,44 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         history[3]["driver_observation"].update(signal=10**12)
         self.assertIsNone(compact.repeated_driver(history, 1, 5)[1].signal)
 
+    def test_recovery_links_distinct_followers_and_packet_decisions(self):
+        system, mic = compact.NODES
+        history = []
+        for i, t in enumerate([0, 1, 2, 2, 2, 3, 4]):
+            signal = 6_000_000 + i*10
+            a = dict(status="triggered" if i == 2 else "finished",
+                     signal=signal, awake=signal+1, finish=signal+2)
+            b = dict(status="finished", signal=6_000_004, awake=6_000_005, finish=6_000_006)
+            history.append(dict(sequence=i, stamp=t*3_000_000, duration=144, inputs={system: 0, mic: 0},
+                                followers={system: a, mic: b}))
+        a = dict(before=144, after=432, frames=144, packet_index=8, wait_class="S")
+        b = dict(a, packet_index=9)
+        a["source_coverage"] = ("equal_gap", None, 0, 144, 144, 144)
+        tracks = dict(system=dict(gaps=[a], events={9: {}}, rejected={9}, packets=11),
+                      microphone=dict(gaps=[b], events={}, rejected=set(), packets=10))
+        ranges = [dict(system=dict(gaps=[0]), microphone=dict(gaps=[0]), frames=144)]
+        window = dict(gap=0, rejection_tick="unknown")
+        compact.loss_phases("system", system, history, history, [a], ranges, windows=[window])
+        compact.loss_phases("microphone", mic, history, history, [b], ranges)
+        row, = compact.shared_losses(tracks, ranges)
+        self.assertEqual(row["repeated_driver"], window["repeated_driver"])
+        info = row["followers"]["system"]
+        self.assertEqual(info["packets"], ("accepted", "repeat"))
+        self.assertEqual(info["observations"], window["follower"])
+        self.assertEqual([r["awake"] for r in window["follower"]], [None, "advanced"])
+        self.assertEqual([r["signal"] for r in window["follower"]], ["advanced", "advanced"])
+        peer = row["followers"]["microphone"]
+        self.assertEqual(peer["packets"], ("accepted", "end"))
+        self.assertEqual([r["awake"] for r in peer["observations"]], ["same", "same"])
+        self.assertNotIn("600000", str(row))
+        tracks["system"]["events"] = {}
+        self.assertEqual(compact.recovery_packets(tracks["system"], a), ("accepted", "rejected"))
+        tracks["system"]["events"] = None
+        self.assertIsNone(compact.recovery_packets(tracks["system"], a))
+        b["repeated_driver"] = ()
+        with self.assertRaisesRegex(ValueError, "inconsistent repeated driver"):
+            compact.shared_losses(tracks, ranges)
+
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
                    for i, (t, c) in enumerate(zip([0, 1, 1, 2, 3, 4, 5], [0, 0, 1, 1, 1, 2, 2]))]

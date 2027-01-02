@@ -164,7 +164,7 @@ def clock_history(records, lower, upper, graph, profile):
     # The worker sample must match its exact slice of the full history,
     # including optional driver state and timing observations.
     return verify(records, lower, upper, graph, profile, sequence=True, repeated=True,
-                  driver_counts=True, driver_observations=True)
+                  driver_counts=True, driver_observations=True, capture_wakes=True)
 
 
 def observed_clocks(records, graph):
@@ -238,7 +238,10 @@ def endpoint_change(history, counts, by_frame, edge):
 DriverRepeat = namedtuple("DriverRepeat", "step same_cycle recovery status signal awake")
 
 
-def repeated_driver(history, first, last):
+FollowerRepeat = namedtuple("FollowerRepeat", "step status signal awake")
+
+
+def repeated_driver(history, first, last, *, node=None):
     """Describe equal scheduled times without exporting clock or signal values."""
     from driver_recovery import STATES
 
@@ -246,7 +249,8 @@ def repeated_driver(history, first, last):
         return type(value) is int and 0 <= value < 2**64
 
     def read(cycle):
-        row = cycle.get("driver_observation", {})
+        row = (cycle.get("driver_observation", {}) if node is None
+               else cycle.get("followers", {}).get(node, {}))
         flags = cycle.get("flags")
         recovery = bool(flags & 2) if unsigned(flags) else None
         status = row.get("status")
@@ -279,8 +283,11 @@ def repeated_driver(history, first, last):
         same = a == b if unsigned(a) and unsigned(b) else None
         prior, state, signal, awake = read(left)
         current, next_state, next_signal, next_awake = read(right)
-        rows.append(DriverRepeat(i-first, same, (prior, current), (state, next_state),
-                                 direction(signal, next_signal), direction(awake, next_awake)))
+        changes = (state, next_state), direction(signal, next_signal), direction(awake, next_awake)
+        if node is None:
+            rows.append(DriverRepeat(i-first, same, (prior, current), *changes))
+        else:
+            rows.append(FollowerRepeat(i-first, *changes))
     return tuple(rows)
 
 
@@ -368,10 +375,12 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["xrun_change"] = counter_change(counts, span)
         unique = span and span[0] == span[1] and span[2] == span[3]
         edge["unique_clock"] = bool(unique)
+        edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
+        if edge["repeated_driver"]:
+            edge["follower"] = repeated_driver(history, span[0], span[3], node=node)
         if "source_coverage" in edge:
             edge["driver_progress"] = irregular_progress(history, by_frame, edge) if unique else None
             edge["driver_steps"] = driver_steps(history, span[0], span[3]) if unique else None
-            edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
     start = next((i for i, c in enumerate(history) if c == worker[0]), None)
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
@@ -382,6 +391,13 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             edge = edges[row["gap"]]
             row["capture_bounds"] = capture_bounds(history, by_frame, edge, start, end, node, peer)
             row["callback"] = edge.get("callback")
+            if "rejection_tick" in row:
+                # None leaves unresolved endpoints distinct from a bounded
+                # interval in which no scheduled timestamp was repeated.
+                row["repeated_driver"] = ([r._asdict() for r in edge["repeated_driver"]]
+                                          if edge["unique_clock"] else None)
+                if edge["repeated_driver"]:
+                    row["follower"] = [r._asdict() for r in edge["follower"]]
     deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
                   after=counts[-1]-counts[end])
     buckets = {}
@@ -445,6 +461,26 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
                 channel_edges=list(channels.values()))
 
 
+def recovery_packets(track, edge):
+    """Use the complete rejection inventory, never infer delivery from a profiler state."""
+    if track.get("events") is None:
+        return None
+    p = edge["packet_index"]
+    if not 0 < p < track["packets"]:
+        raise ValueError("invalid recovery packet index")
+    decisions = []
+    for index in (p, p+1):
+        if index == track["packets"]:
+            decisions.append("end")
+        elif index in track["events"]:
+            if index not in track["rejected"]:
+                raise ValueError("repeat missing from rejection inventory")
+            decisions.append("repeat")
+        else:
+            decisions.append("rejected" if index in track["rejected"] else "accepted")
+    return tuple(decisions)
+
+
 def shared_losses(tracks, ranges):
     """Count common missing positions once, even if the input gaps have different owners."""
     def classify(part, name):
@@ -471,7 +507,14 @@ def shared_losses(tracks, ranges):
             mic = tracks["microphone"]["gaps"][part["microphone"]["gaps"][0]]
             if edge["unique_clock"] and mic["unique_clock"]:
                 callbacks = tuple((e.get("callback") or {}).get("period") for e in (edge, mic))
-                timing = edge["driver_steps"], callbacks, edge["repeated_driver"]
+                repeated = edge["repeated_driver"]
+                followers = None
+                if repeated:
+                    if repeated != mic["repeated_driver"]:
+                        raise ValueError("inconsistent repeated driver observations")
+                    followers = tuple((e["follower"], recovery_packets(tracks[name], e))
+                                      for name, e in zip(INPUTS, (edge, mic), strict=True))
+                timing = edge["driver_steps"], callbacks, repeated, followers
         groups[sw, sx, mw, mx, same, source, timing] += part["frames"]
     rows = []
     for (sw, sx, mw, mx, same, source, timing), frames in groups.items():
@@ -482,9 +525,12 @@ def shared_losses(tracks, ranges):
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
                                  absent=None if skip is None else [low, high], driver_progress=progress)
         if timing is not None:
-            steps, callbacks, repeated = timing
+            steps, callbacks, repeated, followers = timing
             if repeated:
                 row["repeated_driver"] = [pair._asdict() for pair in repeated]
+                row["followers"] = {name: dict(observations=[r._asdict() for r in observations],
+                                             packets=decisions)
+                                    for name, (observations, decisions) in zip(INPUTS, followers, strict=True)}
             row["driver"] = steps._asdict()
             row["callbacks"] = dict(zip(INPUTS, callbacks, strict=True))
         rows.append(row)
@@ -505,6 +551,7 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
         if info["span_ns"] < 55*10**9:
             raise ValueError("insufficient compact profiler coverage")
         edges = tracks[name]["gaps"]
+        tracks[name]["packets"] = sizes[name]["packets"]
         wait_classes(text, name, edges, summary[name]["detailed"])
         peer, = (other for other in NODES if other != node)
         route = route_counters(clocks[name], peer)
