@@ -1,7 +1,7 @@
-name: Check recovery flags and state transitions at repeated scheduled timestamps
+name: Verify matching worker and capture driver observations
 on:
   push:
-    branches: [probe/driver-recovery-1159-20270102]
+    branches: [probe/driver-bounds-1160-20270102]
 permissions:
   contents: read
 env:

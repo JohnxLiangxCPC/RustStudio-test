@@ -160,6 +160,13 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
                 zero_windows=zeros)
 
 
+def clock_history(records, lower, upper, graph, profile):
+    # The worker sample must match its exact slice of the full history,
+    # including optional driver state and timing observations.
+    return verify(records, lower, upper, graph, profile, sequence=True, repeated=True,
+                  driver_counts=True, driver_observations=True)
+
+
 def observed_clocks(records, graph):
     """Include startup and shutdown only where the same capture followers were observed."""
     stamp = lower = upper = None
@@ -178,8 +185,7 @@ def observed_clocks(records, graph):
         raise ValueError("no capture observations")
     # As in period-switch trials, one node can appear before its peer.
     # Never use cycles without that input to establish an xrun count.
-    history = verify(records, lower, upper, graph, dict(separate="shared", switch=True),
-                     sequence=True, repeated=True, driver_counts=True, driver_observations=True)
+    history = clock_history(records, lower, upper, graph, dict(separate="shared", switch=True))
     return {name: [c for c in history[name] if node in c["inputs"]]
             for name, node in zip(INPUTS, NODES, strict=True)}
 
@@ -490,7 +496,7 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
     profile = dict(separate="shared")
     records = json.load(raw)
     outer = observed_clocks(records, graph)
-    clocks = verify(records, first[1], last[0], graph, profile, sequence=True, repeated=True, driver_counts=True)
+    clocks = clock_history(records, first[1], last[0], graph, profile)
     if clocks["system"] != clocks["microphone"]:
         raise ValueError("expected a shared driver")
     result = {}

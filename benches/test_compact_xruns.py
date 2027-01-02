@@ -166,10 +166,13 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             if i > 0:
                 records.append(dict(type="follower", id=7, name=mic, xrun_count=4))
         history = compact.observed_clocks(records, graph)
+        inner = compact.clock_history(records, 9_000_000, 15_000_000, graph, dict(separate="shared"))
         for name, node, start, counts in (("system", system, 3, [3, 2, 3]), ("microphone", mic, 2, [0, 0, 0])):
             samples = history[name]
             self.assertEqual(len(samples), 9)
-            worker = samples[start:start+3]
+            worker = inner[name]
+            self.assertEqual(worker, samples[start:start+3])
+            self.assertIn("driver_observation", worker[0])
             view = compact.loss_phases(name, node, samples, worker, [], [])
             self.assertEqual(view["extra_cycles"], dict(before=start, after=6-start))
             self.assertEqual(list(view["deltas"].values()), counts)
