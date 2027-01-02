@@ -8,6 +8,7 @@ def sample(fps=30):
     take = workload(fps)
     phase_ns = round(2*10**9/fps)
     take.update(encoder_activity=dict(phase_ns=phase_ns), paired_workers=dict(sampler=dict(delay_us=1000)))
+    take["paired_workers"]["packets"] = {n: [None, None] for n in ("system", "microphone")}
     for name in ("system", "microphone"):
         window = take["cycles"][name]["gaps"][0]["return_window"]
         window["returning"]["delta"] = 1
@@ -53,6 +54,35 @@ class PhaseControls(unittest.TestCase):
         r = review(take)
         self.assertEqual(r["both_controls"], 0)
         self.assertEqual(set(r["rows"][0]["change"].values()), {"unknown"})
+
+    def test_outside_does_not_imply_later_without_ordered_worker_samples(self):
+        from fixture_load import wait_charges
+        take = sample()
+        entry = take["one_packet"][0]
+        workers = take["paired_workers"]
+        for wait, limits, expected in [(2777831, [0, 24232], 2753599), (532803, [351902]*2, 180901),
+                                       (22, [10, 30], 0), (30, [None, None], None)]:
+            entry["whole"]["capture"]["wait_ns"] = limits
+            charges = wait_charges(entry, workers, [wait, None])
+            self.assertEqual(charges["system"], dict(outside_min_ns=expected, after_min_ns=None))
+            self.assertEqual(charges["microphone"], dict(outside_min_ns=None, after_min_ns=None))
+        with self.assertRaises(ValueError):
+            wait_charges(entry, workers, [-1, 10])
+
+    def test_bound_later_charge_with_verified_order_without_summing_routes(self):
+        from fixture_load import wait_charges
+        take = sample()
+        entry = take["one_packet"][0]
+        workers = take["paired_workers"]
+        workers["packets"]["microphone"][0] = dict(
+            samples_ns=[[-2000000, -1900000], [400000, 500000]],
+            read=dict(capture=[100, 150]), through_driver_max_ns=5)
+        entry["whole"]["capture"]["wait_ns"] = [0, 20]
+        charges = wait_charges(entry, workers, [120, 120])
+        self.assertEqual(charges["microphone"], dict(outside_min_ns=100, after_min_ns=115))
+        self.assertEqual(charges["system"], dict(outside_min_ns=100, after_min_ns=None))
+        with self.assertRaisesRegex(ValueError, "outside read"):
+            wait_charges(entry, workers, [120, 180])
 
     def test_unrelated_clock_or_changed_evidence_is_rejected(self):
         self.assertFalse(distance(80_021_000, 30))

@@ -50,6 +50,25 @@ def measure(entry, fps):
                 change=verdicts, limits_ns=metrics)
 
 
+def wait_charges(entry, workers, waits):
+    """Bound counter charges outside the driver interval, never add the two routes."""
+    from full_hd_empty_schedule import read_boundaries
+
+    phase = entry["encoder_phase"]["gap"]
+    whole = entry["whole"]
+    high = whole["capture"]["wait_ns"][1] if whole else None
+    charges = {}
+    for name, measured in zip(TRACKS, waits, strict=True):
+        if measured is not None and (type(measured) is not int or measured < 0):
+            raise ValueError("invalid input wait")
+        outside = None if None in (measured, high) else max(0, measured-high)
+        packet = workers["packets"][name][entry["indices"][name]]
+        edges = read_boundaries(packet, phase["span_ns"], measured, whole)
+        later = edges["after_driver_min_ns"] if edges else None
+        charges[name] = dict(outside_min_ns=outside, after_min_ns=later)
+    return charges
+
+
 def review(take):
     fps = take["extra_encoder_fps"]
     if (type(fps) is not int or fps not in (25, 30) or not take["extra_encoder"]
@@ -77,7 +96,8 @@ def review(take):
                 raise ValueError("paired gap moved")
         verify_counts(take, entry, gaps)
         row = measure(entry, fps)
-        row.update(xruns=event["xruns"], return_wait_ns=event["waits_ns"])
+        row.update(xruns=event["xruns"], return_wait_ns=event["waits_ns"],
+                   charges=wait_charges(entry, take["paired_workers"], event["waits_ns"]))
         rows.append(row)
     counts = {k: dict(Counter(row["change"][k] for row in rows)) for k in ("encoder", "capture", "server")}
     return dict(fps=fps, shared=len(events), matched=len(rows), both_controls=sum(r["both_controls"] for r in rows),
