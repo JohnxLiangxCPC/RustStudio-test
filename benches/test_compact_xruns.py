@@ -158,6 +158,29 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.cycles[3]["sequence"] += 1
         self.assertIsNone(read())
 
+    def test_repeat_peer_distinguishes_mix_overlap_from_equal_driver_ticks(self):
+        edge = dict(start=-10, frames=128, before=80, after=336)
+        peer = dict(edge, start=6, frames=64, packet_index=8, wait_class="U")
+        track = dict(gaps=[peer], events={}, packets=12, rejected=set())
+        ranges = [dict(start=0, frames=20, microphone={}, system={}),
+                  dict(start=30, frames=12, system={}), dict(start=110, frames=40, microphone={})]
+
+        def read(n=32):
+            return compact.repeat_peer("system", "microphone", track, edge, dict(prior_missing=n), ranges)
+
+        expected = dict(index=0, frames=64, wait="unavailable", packets=("accepted", "accepted"))
+        self.assertEqual(read(), dict(missing=28, shared=20, matches=1, gap=expected))
+        with self.assertRaises(ValueError):
+            read(19)
+        track.update(events={9: {}}, rejected={9})
+        self.assertEqual(read()["gap"]["packets"], ("accepted", "repeat"))
+        track["events"] = None
+        self.assertIsNone(read()["gap"]["packets"])
+        track["gaps"].append(dict(peer, packet_index=10))
+        self.assertEqual(read(), dict(missing=28, shared=20, matches=2, gap=None))
+        track["gaps"] = [dict(peer, after=465)]
+        self.assertEqual(read(), dict(missing=28, shared=20, matches=0, gap=None))
+
     def test_absent_driver_counters_never_become_zero_or_hide_resets(self):
         route = compact.route_counters(self.cycles, "node")
         self.assertEqual(compact.route_window(route, (0, 2))["driver"], dict(during=None, following=None))

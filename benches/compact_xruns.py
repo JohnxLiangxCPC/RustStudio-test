@@ -643,6 +643,32 @@ def recovery_packets(track, edge):
     return tuple(decisions)
 
 
+def repeat_peer(name, peer, peer_track, edge, row, ranges):
+    """Compare mixer positions independently of matching raw driver ticks."""
+    start, width = edge["start"], edge["frames"]
+    missing = shared = 0
+    for part in ranges:
+        if peer not in part:
+            continue
+        overlap = max(0, min(start+width, part["start"]+part["frames"])-max(start, part["start"]))
+        missing += overlap
+        if name in part:
+            shared += overlap
+    if shared > row["prior_missing"] or missing > width:
+        raise ValueError("inconsistent peer overlap at rejected repeat")
+
+    # A peer can lose these mix positions at different ticks. Only attach
+    # packet decisions for a single gap with the same two driver endpoints.
+    matches = [(i, g) for i, g in enumerate(peer_track["gaps"])
+               if (g["before"], g["after"]) == (edge["before"], edge["after"])]
+    gap = None
+    if len(matches) == 1:
+        i, other = matches[0]
+        gap = dict(index=i, frames=other["frames"], wait=WAITS[other["wait_class"]],
+                   packets=recovery_packets(peer_track, other))
+    return dict(missing=missing, shared=shared, matches=len(matches), gap=gap)
+
+
 def shared_losses(tracks, ranges):
     """Count common missing positions once, even if the input gaps have different owners."""
     def classify(part, name):
@@ -736,6 +762,10 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
             raise ValueError("inconsistent full capture accounting")
         result[name] = dict(view, cycles=info["cycles"], frames=info["step_frames"], xruns=info["xruns"],
                             observed=phases)
+    for name, peer in (INPUTS, INPUTS[::-1]):
+        for row in result[name]["repeat_windows"] or ():
+            edge = tracks[name]["gaps"][row["gap"]]
+            row["peer"] = repeat_peer(name, peer, tracks[peer], edge, row, ranges)
     shared = shared_losses(tracks, ranges)
     total = sum(row["frames"] for row in shared)
     for view in result.values():
