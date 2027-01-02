@@ -19,11 +19,29 @@ class Reads(unittest.TestCase):
                     rejections=dict(system=trace()))
         data = capture(log((128, 0), (2879872, 256)), take)
         row, = data["refused"]
+        self.assertEqual(data["adjacent"], dict(events=[dict(position=128, step=128)],
+                                               distinct=128, coverage=dict(refused=128)))
         self.assertEqual(row["aligned_prior"], 128)
         self.assertEqual(row["aligned"], 0)
         self.assertEqual(row["around"], ["outside", 0, 127, 256])
         self.assertEqual(row["in_mix"], dict(distinct=0, occurrences=0))
         self.assertEqual(row["in_accepted"], dict(distinct=0, occurrences=0))
+
+    def test_no_inference_across_unreadable_runs(self):
+        from fixture_read_labels import adjacent_jumps
+        for kind in ("zero", "missing", "unknown"):
+            runs = [(0, 1, 23), (1, 2, kind), (2, 4, 400)]
+            self.assertEqual(adjacent_jumps(runs, [], set(), 128), dict(events=[], distinct=0, coverage={}))
+
+    def test_overlapping_jumps_count_each_label_once_and_use_mixed_evidence_first(self):
+        from fixture_read_labels import adjacent_jumps
+        # Jump over [128, 768) twice. A later read contains [128, 256).
+        runs = [(0, 128, 0), (128, 256, 768), (256, 384, 0), (384, 512, 768), (512, 640, 128)]
+        blocks = [0, 128, 256, 384, 384, 512]
+        jumps = adjacent_jumps(runs, blocks, {1}, 256)
+        self.assertEqual([r["step"] for r in jumps["events"]], [640, -896, 640, -768])
+        self.assertEqual(jumps["distinct"], 640)
+        self.assertEqual(jumps["coverage"], dict(mixed=128, accepted=256, refused=128, unseen=128))
 
     def test_both_halves_of_one_refused_delivery_are_excluded(self):
         take = dict(source_blocks=dict(mix=[], runs=[[256, 2, 0], [256, 1, 256],

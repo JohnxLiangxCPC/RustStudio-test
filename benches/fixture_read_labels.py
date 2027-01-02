@@ -105,6 +105,46 @@ def compare(runs, blocks, trace, *, width=PACKET):
     return results
 
 
+def adjacent_jumps(runs, blocks, refused, period):
+    """Account for labels skipped between adjacent readable frames, independent of missing positions."""
+    # A zero, unknown or missing run breaks the comparison. Never infer a jump
+    # across such a run, even when both outer endpoints carry valid labels.
+    changes = {}
+    events = []
+
+    def span(key, left, right):
+        changes.setdefault(left, Counter())[key] += 1
+        changes.setdefault(right, Counter())[key] -= 1
+
+    for (a, b, first), (pos, _, next_label) in zip(runs, runs[1:]):
+        if type(first) is not int or type(next_label) is not int:
+            continue
+        expected = first+b-a
+        events.append(dict(position=pos, step=next_label-expected))
+        if next_label > expected:
+            span("skipped", expected, next_label)
+
+    totals = Counter()
+    if changes:
+        for a, b, first in runs:
+            if type(first) is int:
+                span("mixed", first, first+b-a)
+        for i, label in enumerate(blocks):
+            if type(label) is int:
+                span("refused" if i//(period//PACKET) in refused else "accepted", label, label+PACKET)
+        # Sweep source positions, not timestamps. Reordered labels or a
+        # second jump over the same range must not inflate the missing count.
+        active = Counter()
+        left = 0
+        for right, change in sorted(changes.items()):
+            if active["skipped"]:
+                key = next((k for k in ("mixed", "accepted", "refused") if active[k]), "unseen")
+                totals[key] += right-left
+            active.update(change)
+            left = right
+    return dict(events=events, distinct=sum(totals.values()), coverage=dict(totals))
+
+
 def capture(text, take, *, period=PACKET):
     runs = parse(text, RATE*60, take["source_blocks"]["mix"])
     counts = Counter()
@@ -112,8 +152,10 @@ def capture(text, take, *, period=PACKET):
         counts["labelled" if type(value) is int else value] += b-a
     if counts["missing"] != take["capture"]["system"]:
         raise ValueError("pre-gain totals differ from capture")
-    checks = compare(runs, labelled_blocks(take, period=period), take["rejections"]["system"], width=period)
-    result = dict(runs=len(runs), totals=dict(counts), refused=checks)
+    blocks = labelled_blocks(take, period=period)
+    checks = compare(runs, blocks, take["rejections"]["system"], width=period)
+    jumps = adjacent_jumps(runs, blocks, {r["packet"] for r in checks}, period)
+    result = dict(runs=len(runs), totals=dict(counts), refused=checks, adjacent=jumps)
     if "audio_server_pause" in take:
         result["pause"] = pause_reads(runs, take["audio_server_pause"], checks)
     return result
