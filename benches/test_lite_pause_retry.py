@@ -34,6 +34,20 @@ Lite copied Input timestamp gaps  ·  Microphone  ·  1 before mixing"""
                         first.replace("80 16 8 24", "80 16 8 25"), first.replace("80 16 8 24", "").strip()):
             with self.assertRaises(ValueError):
                 check(trace=altered)
+        traced = first + """
+system gap trace: 2 intervals, 0 omitted
+system gap markers: 0 of 2 forward gaps without a discontinuity flag
+system empty markers: 1 of 2 forward gaps with an EMPTY chunk
+system all-zero returns: 1 of 1 EMPTY-marked gaps, 128 raw frames before clock acceptance
+system first zero return positions: before gain 80 zero, 16 with signal, 8 missing, 24 unchecked
+microphone gap markers: 0 of 0 forward gaps without a discontinuity flag
+microphone empty markers: 0 of 0 forward gaps with an EMPTY chunk"""
+        self.assertEqual(check(trace=traced), (before, after))
+        for altered in (traced.replace("80 zero, 16", "81 zero, 15"),
+                        traced.replace(" empty markers:", " removed:"),
+                        traced.rsplit("\n", 1)[0]):
+            with self.assertRaises(ValueError):
+                check(trace=altered)
         line = text.splitlines()[1]
         for altered in (text.replace("80 zero", "81 zero"), text.replace("128 raw", "127 raw"),
                         text.replace(line, ""), text+"\n"+line, text+"\n"+line.replace("archived", "copied"),

@@ -458,10 +458,10 @@ def verify_zero_returns(trace, output, action, inputs):
             report["first_read"] = dict(zero=zero, signal=signal, missing=missing, unchecked=unchecked)
             expected.append(f"{marker}  ·  {label}  ·  Before gain {zero} zero, {signal} with signal, "
                             f"{missing} missing, {unchecked} unchecked")
-        if " empty markers:" in trace:
+        if " gap trace:" in trace or " empty markers:" in trace:
             raw = graph_markers(trace, name, gaps)
             totals = dict(packets=packets, frames=frames) if marked else None
-            if (raw["empty_marked"] != marked or raw.get("empty_zero_returns") != totals
+            if (raw.get("empty_marked") != marked or raw.get("empty_zero_returns") != totals
                     or raw.get("first_empty_zero_read") != report.get("first_read")):
                 raise ValueError("worker and recorder disagree about EMPTY returns")
         inputs[name]["empty_returns"] = report
