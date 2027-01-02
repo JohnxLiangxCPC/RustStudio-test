@@ -14,9 +14,11 @@ class LitePauseRetry(unittest.TestCase):
     def test_rejected_repeats_stay_with_the_original_attempt(self):
         from lite_pause_retry import verify_repeats
         first = "Lite retry repeats system 1 8 120 0\nLite retry repeats microphone unavailable"
+        first += "\nLite stopped interval system 500 100 -2 0"
         saved = "Lite retry repeats system 0\nLite retry repeats microphone 0"
         text = """Lite archived Rejected repeated starts  ·  System audio  ·  1 immediately after a one-packet gap. Each repeated the previous start and length. Counted separately from missing audio.
-Lite archived First rejected repeat  ·  System audio  ·  Compared with buffered audio at rejection  ·  8 identical, 120 different, 0 unavailable stereo frames"""
+Lite archived First rejected repeat  ·  System audio  ·  Compared with buffered audio at rejection  ·  8 identical, 120 different, 0 unavailable stereo frames
+Lite archived Return to first rejected repeat  ·  System audio  ·  dequeue 500 ns, mixer delivery 100 ns, graph clock -2 frames, stream ticks 0 frames"""
 
         def check(trace=first, output=text, gaps=1):
             old = dict(system=dict(gaps=gaps), microphone=dict(gaps=0))
@@ -33,9 +35,17 @@ Lite archived First rejected repeat  ·  System audio  ·  Compared with buffere
         # Reusing a valid first-take row on the new input must still fail.
         mic = text.replace("System audio", "Microphone")
         original = "Lite retry repeats system 0\nLite retry repeats microphone 1 8 120 0"
+        original += "\nLite stopped interval microphone 500 100 -2 0"
         inputs = dict(system=dict(gaps=0), microphone=dict(gaps=1))
         verify_repeats(original, mic, "archived", inputs)
         self.assertEqual(inputs["microphone"]["rejected_repeats"]["packets"], 1)
+        self.assertEqual(inputs["microphone"]["rejected_repeats"]["first_timing"]["stream_step"], 0)
+        replacement = original.replace("500 100", "40 125")
+        copied = mic.replace("archived", "copied").replace("500 ns", "40 ns").replace("100 ns", "125 ns")
+        verify_repeats(replacement, mic+"\n"+copied, "copied", inputs)
+        self.assertEqual(inputs["microphone"]["rejected_repeats"]["first_timing"]["delivery_ns"], 125)
+        with self.assertRaises(ValueError):
+            verify_repeats(original, mic+"\n"+copied, "copied", inputs)
         with self.assertRaises(ValueError):
             verify_repeats(saved, mic.replace("archived", "copied"), "copied", inputs)
         for bad in (text.splitlines()[0], text.replace("120", "119"), text+"\n"+text,

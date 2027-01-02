@@ -1079,6 +1079,15 @@ pub(super) fn print_retry_returns(inputs: &[studio_recorder::InputDiagnostics; 2
                 )
                 .unwrap();
             }
+            if let Some(first) = t.first_repeat_timing {
+                let graph = first.graph_step.map_or("none".into(), |v| v.to_string());
+                let stream = first.stream_step.map_or("none".into(), |v| v.to_string());
+                println!(
+                    "Lite stopped interval {name} {} {} {graph} {stream}",
+                    first.dequeue.as_nanos(),
+                    first.delivery.as_nanos()
+                );
+            }
         } else {
             line.push_str(" unavailable");
         }
@@ -1273,19 +1282,6 @@ pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: 
     if std::env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some() {
         let inputs = control.input_diagnostics().unwrap();
         print_retry_returns(&inputs);
-        for (input, name) in inputs.iter().zip(["system", "microphone"]) {
-            if let Some(t) = input.timing.and_then(|i| i.dequeue)
-                && let Some(first) = t.first_repeat_timing
-            {
-                let graph = first.graph_step.map_or("none".into(), |v| v.to_string());
-                let stream = first.stream_step.map_or("none".into(), |v| v.to_string());
-                println!(
-                    "Lite stopped interval {name} {} {} {graph} {stream}",
-                    first.dequeue.as_nanos(),
-                    first.delivery.as_nanos()
-                );
-            }
-        }
         for line in audio.lines() {
             if line.starts_with("Input timestamp gaps  ·")
                 || line.starts_with("Rejected repeated starts  ·")
