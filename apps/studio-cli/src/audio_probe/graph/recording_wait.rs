@@ -116,7 +116,86 @@ impl Earlier {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WorkerSpan {
+    prior: u64,
+    returning: u64,
+    sole_peer_pcm: bool,
+}
+
+impl WorkerSpan {
+    fn read(gap: &super::Interval) -> Option<Self> {
+        let [previous, current] = gap.history_keys?;
+        let poll = gap.native_poll.as_ref()?;
+        let [prior, returning] = current.poll_span(previous, poll.intervening_polls)?;
+        let sole_peer_pcm = poll.intervening_polls == 1
+            && poll.intervening_work.as_ref().is_some_and(|work| {
+                matches!(work.callback_skips(), Some([entry]) if entry.peer_pcm_only())
+            });
+        Some(Self {
+            prior,
+            returning,
+            sole_peer_pcm,
+        })
+    }
+}
+
+#[derive(Default)]
+struct SharedPolls {
+    both: u64,
+    return_only: u64,
+    split: u64,
+    unknown: u64,
+    sole_peer_pcm: u64,
+}
+
+impl SharedPolls {
+    fn add(&mut self, left: Option<WorkerSpan>, right: Option<WorkerSpan>, frames: u64) {
+        let (Some(a), Some(b)) = (left, right) else {
+            self.unknown += frames;
+            return;
+        };
+        if a.returning != b.returning {
+            self.split += frames;
+        } else if a.prior == b.prior {
+            self.both += frames;
+        } else {
+            self.return_only += frames;
+            // The earlier route must have seen exactly the later route's
+            // preceding packet in its one intervening iteration.
+            let first = if a.prior < b.prior { a } else { b };
+            if first.sole_peer_pcm {
+                self.sole_peer_pcm += frames;
+            }
+        }
+    }
+
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        let Self {
+            both,
+            return_only,
+            split,
+            unknown,
+            sole_peer_pcm,
+        } = self;
+        if both + return_only + split + unknown > 0 {
+            writeln!(
+                out,
+                "Worker polls for shared losses with matching graph timestamps. Both inputs shared the prior and returning polls for {both} frames. Only returns shared a poll for {return_only} frames. Separate returns for {split} frames. Unknown for {unknown} frames."
+            )?;
+            if *return_only > 0 {
+                writeln!(
+                    out,
+                    "Of the {return_only} frames with separate prior polls and a shared return, {sole_peer_pcm} had a single intervening poll with PCM only on the other input."
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Jump {
+    worker_span: Option<WorkerSpan>,
     packet_return: Option<u64>,
     earlier: Option<Earlier>,
     stream_paused: bool,
@@ -186,6 +265,7 @@ fn write_poll(
 // fully covered packet ranges. Both measurements refer to the same worker.
 #[derive(Debug, PartialEq)]
 struct PacketLoss {
+    worker_span: Option<WorkerSpan>,
     packet_return: Option<u64>,
     earlier: Option<Earlier>,
     covered: u64,
@@ -217,6 +297,7 @@ impl PacketLosses {
         self.0
             .entry((jump.range.start, jump.prior, missing))
             .or_insert(PacketLoss {
+                worker_span: jump.worker_span,
                 packet_return: jump.packet_return,
                 earlier: jump.earlier,
                 covered: 0,
@@ -288,6 +369,7 @@ impl PacketLosses {
         let mut double = [0u64; 3];
         let mut short = [0u64; 3];
         let mut callbacks = [0u64; 4];
+        let mut polls = SharedPolls::default();
         let mut spacing = spacing::Spacing::default();
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
@@ -307,6 +389,9 @@ impl PacketLosses {
                 continue;
             }
             let verified = left.packet_return.filter(|_| clock == 0);
+            if verified.is_some() {
+                polls.add(left.worker_span, right.worker_span, frames);
+            }
             spacing.observe(key.0, frames, verified);
             let group = match (left.long, right.long) {
                 (Some(true), Some(true)) => 0,
@@ -346,6 +431,7 @@ impl PacketLosses {
                 "Graph timestamps matched for {same} shared frames, differed for {different} and could not be verified for {unverified}."
             )?;
         }
+        polls.write(out)?;
         spacing.write(out)?;
         let [delayed, other, unknown] = short;
         let measured = delayed + other;
@@ -802,6 +888,7 @@ fn input(
     let mut jumps = Vec::with_capacity(trace.len());
     for gap in trace {
         jumps.push(Jump {
+            worker_span: WorkerSpan::read(gap),
             packet_return: packet_return(
                 gap.before,
                 gap.after,
@@ -1164,6 +1251,7 @@ mod tests {
     fn jump(range: Range<u64>, wait: Option<u64>) -> Jump {
         Jump {
             range,
+            worker_span: None,
             packet_return: None,
             stream_paused: false,
             empty: EmptySpan::Untraced,
@@ -1272,9 +1360,63 @@ mod tests {
         a.write_pairs(&mut out, &b).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Incomplete timing for 384 frames."));
-        assert!(text.ends_with(
+        assert!(text.contains(
             "Graph timestamps matched for 128 shared frames, differed for 128 and could not be verified for 128.\n"
         ));
+    }
+
+    #[test]
+    fn shared_polls_require_both_endpoints_and_keep_the_peer_subset() {
+        let span = |prior, returning| {
+            Some(WorkerSpan {
+                prior,
+                returning,
+                sole_peer_pcm: false,
+            })
+        };
+        let peer = Some(WorkerSpan {
+            prior: 1,
+            returning: 3,
+            sole_peer_pcm: true,
+        });
+        let mut a = PacketLosses::default();
+        let mut b = PacketLosses::default();
+        for (i, (left, right)) in [
+            (span(1, 3), span(1, 3)),
+            (peer, span(2, 3)),
+            (span(1, 4), span(2, 4)),
+            (span(1, 3), span(1, 4)),
+            (None, span(1, 3)),
+            (peer, span(2, 3)),
+            (peer, span(2, 3)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let start = i as u64 * 256;
+            let mut gap = Jump {
+                prior: 128,
+                packet_return: Some(start + 256),
+                worker_span: left,
+                ..jump(start..start + 128, None)
+            };
+            a.add(&gap, 48);
+            a.add(&gap, 80);
+            gap.worker_span = right;
+            if i == 5 {
+                gap.packet_return = Some(start + 257);
+            }
+            b.add(&gap, if i == 6 { 127 } else { 128 });
+        }
+        for (left, right) in [(&a, &b), (&b, &a)] {
+            let mut out = Vec::new();
+            left.write_pairs(&mut out, right).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("shared the prior and returning polls for 128 frames."));
+            assert!(text.contains("Only returns shared a poll for 256 frames."));
+            assert!(text.contains("Separate returns for 128 frames. Unknown for 128 frames."));
+            assert!(text.contains("shared return, 128 had a single intervening poll"));
+        }
     }
 
     #[test]
