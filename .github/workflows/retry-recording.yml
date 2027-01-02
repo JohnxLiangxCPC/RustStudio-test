@@ -1,7 +1,7 @@
-name: Locate both tracks' rejected positions across repeated loaded stops
+name: Keep packet evidence and report each failed recording independently
 on:
   push:
-    branches: [probe/audit-hold-pair-1000-20270102]
+    branches: [probe/audit-split-1001-20270102]
 permissions:
   contents: read
 env:
@@ -72,7 +72,7 @@ jobs:
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
-            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
+            grep -E '^(ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
       - name: Check packet coverage without exporting raw clocks or media
@@ -88,6 +88,7 @@ jobs:
           from fixture_repeat import pause_coverage
           from fixture_recovery import recovery
           assert len(rows)==3
+          errors=0
           for num,r in enumerate(rows,1):
               ms=14
               c=r.get("capture",{})
@@ -95,7 +96,10 @@ jobs:
               failure=r.get("discontinuity",{}).get("unaligned",{})
               print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),failure.get("repeated_edges"),failure.get("xruns"),r.get("rejected_mix"),h.get("observed_ns"),h.get("mix_interval"))
               try:
-                  assert len(r["files"])==7 and h["requested_ms"]==ms
+                  assert h["requested_ms"]==ms
+                  if len(r.get("files",[]))!=7:
+                      print("::notice::incomplete",num,r.get("packet_stage"),r.get("pre_gain_labels",{}).get("pause"))
+                      raise ValueError("incomplete file verification")
                   q=inspect(r)
                   admission=review(r)
                   p=pause_coverage(r)
@@ -120,7 +124,7 @@ jobs:
                   if pause["stable"] is not None:
                       assert pause["first"]<=pause["stable"] and a["mixer"]["system"]<=pause["stable"]
               except Exception as exc:
-                  print("::error::pause",ms,type(exc).__name__,str(exc)[:120])
-                  raise
-          assert all(r["stage"]=="complete" for r in rows)
+                  print("::error::take",num,type(exc).__name__,str(exc)[:120])
+                  errors+=1
+          assert not errors and all(r["stage"]=="complete" for r in rows)
           PY

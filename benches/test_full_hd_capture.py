@@ -817,6 +817,35 @@ Continuous coverage after last miss in this wait (48 kHz mix frame): system unin
             self.assertEqual(report["worker"], observe.return_value)
             self.assertNotIn("discontinuity", report)
 
+    @patch("full_hd_capture.observe", return_value=dict(cycles=30))
+    def test_labelled_packets_survive_bad_files_and_checks_remain_independent(self, observe):
+        for bad_packet in (False, True):
+            report = dict(labelled_switch=True, packets={"system": {}}, rejections={})
+
+            def retain(row, tracks, text):
+                self.assertIs(tracks, report["packets"])
+                if bad_packet:
+                    raise ValueError("bad labels")
+                row["pre_gain_labels"] = dict(totals={"missing": 13})
+
+            with (patch("full_hd_capture.retain_labelled_packets", side_effect=retain),
+                  patch("full_hd_capture.verify_files", return_value=[]) as files):
+                if not bad_packet:
+                    files.side_effect = ValueError("bad MP4")
+                with self.assertRaisesRegex(ValueError, "bad labels" if bad_packet else "bad MP4"):
+                    hd.finish(report, "folder", io.StringIO("[]"), {}, [None, None], 128, "", False, None,
+                              decode_audio_gaps=True)
+                files.assert_called_once()
+            if bad_packet:
+                self.assertEqual(report["stage"], "labelled packets")
+                self.assertNotIn("packet_stage", report)
+                self.assertEqual(report["files"], [])
+            else:
+                self.assertEqual(report["stage"], "decoding")
+                self.assertNotIn("files", report)
+                self.assertEqual(report["packet_stage"], "profile")
+                self.assertEqual(report["pre_gain_labels"]["totals"]["missing"], 13)
+
     def test_decode_failure_retains_original_parse_error(self):
         report = {}
         with patch("full_hd_capture.verify_files", side_effect=ValueError("bad MP4")):

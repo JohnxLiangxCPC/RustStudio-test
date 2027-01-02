@@ -816,6 +816,41 @@ def retain_rejections(report, text, records=None, points=None):
             report["rejection_error"] = "inconsistent rejection evidence"
 
 
+def retain_labelled_packets(report, tracks, text):
+    """Keep verified packet and mixer evidence independent of MP4 decoding."""
+    from numbered_blocks import compare as compare_blocks, match_mix
+    report["source_blocks"] = compare_blocks(text, report["input_sizes"]["system"],
+                                             tracks["system"], report["rejections"]["system"])
+    blocks = report["source_blocks"]
+    blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
+    from full_hd_dispatch import verify_spacing
+    report["shared_spacing"] = verify_spacing(text, tracks)
+    from fixture_admission import verify_mix
+    report["rejected_mix"] = verify_mix(text, report["rejections"], tracks)
+    from fixture_steps import explain
+    report["fixture_steps"] = {
+        name: explain(text, name, report["input_sizes"][name], tracks[name], report["rejections"][name])
+        for name in ("system", "microphone")
+    }
+    from fixture_delivery import attach as attach_delivery
+    from fixture_native import attach as attach_native
+    from probe_handoffs import verify_summary
+    from probe_adjustments import verify_growth
+    from probe_packets import transitions
+    for name, steps in report["fixture_steps"].items():
+        attach_delivery(steps, tracks[name])
+        attach_native(text, name, steps, tracks[name])
+        deliveries = [e["delivery"] for e in steps["edges"] if "gap" in e]
+        steps["returning_packets"] = verify_summary(text, name, deliveries)
+        steps["packet_growth"] = verify_growth(text, name, steps["edges"],
+                                               transitions(text, name)["events"])
+    from fixture_silence import capture as stereo_returns
+    report["stereo_returns"] = stereo_returns(text, report, tracks)
+    if "rejoin" in report or "audio_server_pause" in report:
+        from fixture_read_labels import capture as read_labels
+        report["pre_gain_labels"] = read_labels(text, report)
+
+
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
            release=None, initial=None, paired=None, driver_log=None, player_frames=None, encoder_rows=None,
@@ -983,11 +1018,23 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         numbered = report.get("numbered_returns", {})
         check_silence = "zero_reads" in numbered and not aac_edits
         decoded = array("f") if decode_audio_gaps or check_silence else None
-        report["files"] = verify_files(folder, decoded=decoded, edited=aac_edits)
+        tracks = report.get("cycles") or report.get("packets")
+        try:
+            if (decode_audio_gaps and tracks is not None and report.get("labelled_switch")
+                    and "rejections" in report):
+                report["stage"] = "labelled packets"
+                retain_labelled_packets(report, tracks, text)
+                report["packet_stage"] = stage
+                report["stage"] = "decoding"
+        finally:
+            # A packet error must not skip the independent MP4 checks.
+            packet_stage = report["stage"]
+            report["stage"] = "decoding"
+            report["files"] = verify_files(folder, decoded=decoded, edited=aac_edits)
+            report["stage"] = packet_stage
         if aac_edits:
             from segment_tools import verify_edit_line
             verify_edit_line(text, [s["presented"] for s in report["files"]])
-        tracks = report.get("cycles") or report.get("packets")
         if check_silence and tracks is not None:
             from numbered_aac import measure
             numbered["aac_silence"] = measure(numbered, tracks, report["files"], SECONDS*RATE, decoded)
@@ -997,38 +1044,6 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac,
                 pause_end=confirmed[1] if confirmed else None)
-            if report.get("labelled_switch") and "rejections" in report:
-                from numbered_blocks import compare as compare_blocks, match_mix
-                report["source_blocks"] = compare_blocks(text, report["input_sizes"]["system"],
-                                                         tracks["system"], report["rejections"]["system"])
-                blocks = report["source_blocks"]
-                blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
-                from full_hd_dispatch import verify_spacing
-                report["shared_spacing"] = verify_spacing(text, tracks)
-                from fixture_admission import verify_mix
-                report["rejected_mix"] = verify_mix(text, report["rejections"], tracks)
-                from fixture_steps import explain
-                report["fixture_steps"] = {
-                    name: explain(text, name, report["input_sizes"][name], tracks[name], report["rejections"][name])
-                    for name in ("system", "microphone")
-                }
-                from fixture_delivery import attach as attach_delivery
-                from fixture_native import attach as attach_native
-                from probe_handoffs import verify_summary
-                from probe_adjustments import verify_growth
-                from probe_packets import transitions
-                for name, steps in report["fixture_steps"].items():
-                    attach_delivery(steps, tracks[name])
-                    attach_native(text, name, steps, tracks[name])
-                    deliveries = [e["delivery"] for e in steps["edges"] if "gap" in e]
-                    steps["returning_packets"] = verify_summary(text, name, deliveries)
-                    steps["packet_growth"] = verify_growth(text, name, steps["edges"],
-                                                           transitions(text, name)["events"])
-                from fixture_silence import capture as stereo_returns
-                report["stereo_returns"] = stereo_returns(text, report, tracks)
-                if "rejoin" in report or "audio_server_pause" in report:
-                    from fixture_read_labels import capture as read_labels
-                    report["pre_gain_labels"] = read_labels(text, report)
             if "temporary" in report:
                 from full_hd_phase import compare
                 from full_hd_player import transition_audio
