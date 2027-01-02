@@ -84,6 +84,29 @@ class PhaseControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside read"):
             wait_charges(entry, workers, [120, 180])
 
+    def test_distinguish_unordered_counter_reads_from_zero_lower_bounds(self):
+        from fixture_load import charge_counts, wait_charges
+        take = sample()
+        entry = take["one_packet"][0]
+        workers = take["paired_workers"]
+        self.assertEqual(review(take)["charge_counts"]["after_min_ns"]["system"]["unknown"], 1)
+        rows = []
+        for wait, upper in [(2911715, 0), (2709655, 8342), (2656516, 2656516)]:
+            for name in ("system", "microphone"):
+                workers["packets"][name][0] = dict(samples_ns=[[-2000000, -1900000], [400000, 500000]],
+                                                    read=dict(capture=[wait, wait]))
+            entry["whole"]["capture"]["wait_ns"] = [0, upper]
+            rows.append(dict(charges=wait_charges(entry, workers, [wait, wait])))
+        workers["packets"]["microphone"][0] = None
+        rows.append(dict(charges=wait_charges(entry, workers, [3000000, 3000000])))
+        summary = charge_counts(rows)
+        later = summary["after_min_ns"]
+        self.assertEqual(later["system"], dict(unknown=0, zero_bound=1, positive=3))
+        self.assertEqual(later["microphone"], dict(unknown=1, zero_bound=1, positive=2))
+        self.assertEqual(later["both_positive"], 2)
+        self.assertEqual(summary["outside_min_ns"]["both_positive"], 3)
+        self.assertEqual(charge_counts([])["after_min_ns"]["both_positive"], 0)
+
     def test_unrelated_clock_or_changed_evidence_is_rejected(self):
         self.assertFalse(distance(80_021_000, 30))
         for field, bad in (("span_ns", 533333), ("offset_ns", 10**9), ("offset_ns", -1)):

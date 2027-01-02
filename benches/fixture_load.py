@@ -69,6 +69,22 @@ def wait_charges(entry, workers, waits):
     return charges
 
 
+def charge_counts(rows):
+    """Count matched gaps, keeping unknown and zero lower bounds distinct."""
+    result = {}
+    for field in ("outside_min_ns", "after_min_ns"):
+        pairs = [[row["charges"][name][field] for name in TRACKS] for row in rows]
+        counts = {}
+        for i, name in enumerate(TRACKS):
+            values = [p[i] for p in pairs]
+            counts[name] = dict(unknown=values.count(None), zero_bound=values.count(0),
+                                positive=sum(v is not None and v > 0 for v in values))
+        # Both routes can read one thread's counter. Count coincidences once.
+        counts["both_positive"] = sum(all(v is not None and v > 0 for v in pair) for pair in pairs)
+        result[field] = counts
+    return result
+
+
 def review(take):
     fps = take["extra_encoder_fps"]
     if (type(fps) is not int or fps not in (25, 30) or not take["extra_encoder"]
@@ -101,7 +117,7 @@ def review(take):
         rows.append(row)
     counts = {k: dict(Counter(row["change"][k] for row in rows)) for k in ("encoder", "capture", "server")}
     return dict(fps=fps, shared=len(events), matched=len(rows), both_controls=sum(r["both_controls"] for r in rows),
-                nearby_rejections=rejected, changes=counts, rows=rows)
+                nearby_rejections=rejected, changes=counts, charge_counts=charge_counts(rows), rows=rows)
 
 
 if __name__ == "__main__":
