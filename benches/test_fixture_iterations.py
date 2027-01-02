@@ -31,6 +31,27 @@ class PollIdentity(TestCase):
                 g["dispatch"]["poll_ns"]["wait"] = wait
             self.assertEqual(pair(x, y)["limit"], expected)
 
+    def test_four_signals_use_one_wait_and_the_joint_exit_bracket(self):
+        x, y = gap(), gap()
+        d = y["dispatch"]
+        d["order"]["prior_input_ns"] = -1190
+        d["signals"]["preceding"]["exit_minus_signal_ns"] = [1290, 1300]
+        row = pair(x, y)["window"]
+        self.assertEqual(row, dict(span_ns=1250, runnable_ns=1250, reaches_span=True, short=True,
+                                  inside=True, exit_minus_last_ns=[40, 50]))
+        x["wait_ns"] -= 1
+        with self.assertRaisesRegex(ValueError, "different runnable"):
+            pair(x, y)
+        y["wait_ns"] -= 1
+        self.assertFalse(pair(x, y)["window"]["reaches_span"])
+        for g in (x, y):
+            g["dispatch"]["poll_ns"]["wait"] = 1295
+        self.assertIsNone(pair(x, y)["window"]["inside"])
+        d["order"].pop("prior_input_ns")
+        d["signals"]["preceding"] = None
+        self.assertIsNone(pair(x, y)["window"])
+        self.assertNotIn("window", pair(x, gap(3)))
+
     def test_overlapping_times_do_not_prove_a_shared_poll(self):
         self.assertEqual(pair(gap(), gap(4, 6)), dict(state="system_first", same_prior=True))
         self.assertEqual(pair(gap(4, 6), gap())["state"], "mic_first")

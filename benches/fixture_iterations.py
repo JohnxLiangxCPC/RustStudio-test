@@ -6,6 +6,7 @@ from fixture_cadence import TRACKS
 from fixture_delivery import describe
 from fixture_intact_report import summarize
 from full_hd_return_order import bounds, compare
+from full_hd_wake import both_inside
 
 
 def validate(tracks):
@@ -52,6 +53,33 @@ def attach(text, tracks):
     validate(tracks)
 
 
+def shared_window(left, right, orders, exits, duration):
+    """Compare one observed schedstat delta with all four notifications."""
+    wait = left["wait_ns"]
+    if wait != right["wait_ns"]:
+        raise ValueError("different runnable waits for the same worker interval")
+    if wait is None:
+        return None
+    if type(wait) is not int or wait < 0:
+        raise ValueError("invalid runnable wait")
+    prior = [o.get("prior_input_ns") for o in orders]
+    returning = [o.get("return_input_ns") for o in orders]
+    if None in prior or None in returning:
+        return None
+    if (any(type(t) is not int for t in prior+returning)
+            or not max(prior) < orders[0]["scheduled_ns"] <= min(returning)):
+        raise ValueError("input notifications outside the shared cycle")
+    # Both brackets contain a single wait exit on the same timeline.
+    low = max(pair[0] for pair in exits)
+    high = min(pair[1] for pair in exits)
+    first, last = min(prior), max(returning)
+    span = last-first
+    return dict(span_ns=span, runnable_ns=wait, reaches_span=wait >= span,
+                short=wait*48000 < left["frames"]*10**9,
+                inside=both_inside([low, high], duration, first, last),
+                exit_minus_last_ns=[low-last, high-last])
+
+
 def pair(left, right):
     """Called only for matched gaps at the same mix position and return cycle."""
     dispatches = [g["dispatch"] for g in (left, right)]
@@ -83,6 +111,8 @@ def pair(left, right):
         raise ValueError("disjoint exit clocks for one iteration")
     # Keep each route's own calibration bounds for signal and wake ordering.
     rows = [describe(g) for g in (left, right)]
+    if result["same_prior"]:
+        result["window"] = shared_window(left, right, orders, exits, phases[0]["wait"])
     result["wakes"] = [r["state"] for r in rows]
     result["inside"] = [r.get("both_in_final") for r in rows]
     result["elapsed_ns"] = phases[0]["wait"]

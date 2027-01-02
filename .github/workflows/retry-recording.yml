@@ -1,7 +1,7 @@
-name: Compare worker iterations with both input notifications and returning wakes
+name: Compare one runnable interval with all four input notifications
 on:
   push:
-    branches: [probe/native-worker-identity-1034-20270102]
+    branches: [probe/common-wait-signals-1035-20270102]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for setting in 128-30 128-30; do
+              for setting in 128-30 256-30 128-30; do
                 fps=${setting#*-}
                 n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
@@ -72,7 +72,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -86,16 +86,15 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_gap_audit import audit
-          assert len(rows)==2
+          assert len(rows)==3
           errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,128)),1):
+          for num,(r,n) in enumerate(zip(rows,(128,256,128)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
               retained={}
               for name in ("system","microphone"):
                   report=r.get("rejections",{}).get(name,{}).get("repeated_returns",{})
                   retained[name]=[ [x["packet"],x["gap"],x["returned"],x["intact"]] for x in report.get("snapshots",{}).get("rows",[]) ]
-              print("::notice::polls",num,r.get("shared_callbacks"),r.get("packet_error"),r.get("rejection_error"))
               print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("repeat_skips"),r.get("repeat_mix"))
               try:
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
@@ -127,18 +126,21 @@ jobs:
                       assert all(s is None or s["request_ms"]==10 for s in spans)
                   if seen_iterations["verified"]:
                       combo=Counter()
-                      lags=[[],[],[],[]]
+                      metrics=[[],[],[],[],[]]
                       for row in seen_iterations["rows"]:
-                          signature=[row["state"],row.get("same_prior"),row.get("limit"),row.get("inside"),row.get("wakes"),row["waits"]]
-                          combo[str(signature)]+=1
-                          if row.get("limit")=="within" and row.get("wakes")==["ordered","ordered"]:
-                              for group,offset in (("exit_minus_return_ns",0),("wake_to_delivery_ns",2)):
-                                  for j,interval in enumerate(row[group]):
-                                      lags[offset+j].append(interval)
-                      print("::notice::iterations",num,coverage,seen_iterations["states"],dict(combo))
-                      print("::notice::lags",num,[[len(ls),min(a for a,b in ls),max(b for a,b in ls)] if ls else [] for ls in lags])
+                          x=row.get("window")
+                          if x is None:
+                              combo[str((row["state"],row.get("same_prior"),row.get("limit"),None))]+=1
+                              continue
+                          ordered=row.get("wakes")==["ordered","ordered"]
+                          combo[str((row["state"],row["limit"],x["inside"],x["short"],x["reaches_span"],ordered))]+=1
+                          if row["limit"]=="within" and x["inside"] and ordered:
+                              for series,value in zip(metrics,[x["span_ns"],x["runnable_ns"],x["runnable_ns"]-x["span_ns"],x["exit_minus_last_ns"][0],x["exit_minus_last_ns"][1]],strict=True):
+                                  series.append(value)
+                      print("::notice::windows",num,coverage,seen_iterations["states"],dict(combo))
+                      print("::notice::metrics",num,[[len(ls),min(ls),max(ls)] if ls else [] for ls in metrics])
                   else:
-                      print("::notice::iterations",num,coverage,"unverified")
+                      print("::notice::windows",num,coverage,"unverified")
                   data=audit(r)
                   for name in ("system","microphone"):
                       result=data[name]
