@@ -181,6 +181,40 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         track["gaps"] = [dict(peer, after=465)]
         self.assertEqual(read(), dict(missing=28, shared=20, matches=0, gap=None))
 
+    def test_pair_repeats_requires_reciprocal_unique_gaps_and_clips_common_loss(self):
+        def row(gap, peer, packet, step):
+            match = dict(index=peer, packets=("accepted", "repeat"))
+            return dict(gap=gap, peer=dict(gap=match, shared=40),
+                        deliveries=dict(packet=packet, rejected_step=step))
+
+        a, b = row(0, 1, 21, 0), row(1, 0, 42, 128)
+        result = dict(system=dict(repeat_windows=[a]), microphone=dict(repeat_windows=[b]))
+        tracks = dict(system=dict(gaps=[dict(start=-20, frames=128, packet_index=20)]),
+                      microphone=dict(gaps=[{}, dict(start=80, frames=64, packet_index=41)]))
+        both = [dict(start=70, frames=42, system={}, microphone={}),
+                dict(start=112, frames=8, system={})]
+        compact.pair_repeats(result, tracks, both)
+        self.assertEqual(a["peer"].pop("repeat"), dict(packet=42, start_offset=100, tick_offset=128,
+                                                     overlap=28, shared=28))
+        self.assertEqual(b["peer"].pop("repeat"), dict(packet=21, start_offset=-100, tick_offset=-128,
+                                                     overlap=28, shared=28))
+        match = b["peer"]["gap"]
+        b["peer"]["gap"] = None
+        compact.pair_repeats(result, tracks, both)
+        self.assertNotIn("repeat", a["peer"])
+        self.assertNotIn("repeat", b["peer"])
+        b["peer"]["gap"] = match
+        b["peer"]["shared"] = 0
+        with self.assertRaises(ValueError):
+            compact.pair_repeats(result, tracks, both)
+        tracks["microphone"]["gaps"][1]["start"] = 128
+        compact.pair_repeats(result, tracks, both)
+        self.assertEqual(a["peer"]["repeat"]["overlap"], 0)
+        self.assertEqual(a["peer"]["repeat"]["shared"], 0)
+        match["packets"] = ("accepted", "accepted")
+        with self.assertRaises(ValueError):
+            compact.pair_repeats(result, tracks, both)
+
     def test_absent_driver_counters_never_become_zero_or_hide_resets(self):
         route = compact.route_counters(self.cycles, "node")
         self.assertEqual(compact.route_window(route, (0, 2))["driver"], dict(during=None, following=None))

@@ -669,6 +669,42 @@ def repeat_peer(name, peer, peer_track, edge, row, ranges):
     return dict(missing=missing, shared=shared, matches=len(matches), gap=gap)
 
 
+def pair_repeats(result, tracks, ranges):
+    """Require a unique gap in both directions before joining two rejected returns."""
+    def indexed(name):
+        return {r["gap"]: r for r in result[name]["repeat_windows"] or ()}
+
+    system, mic = INPUTS
+    other = indexed(mic)
+    for i, a in indexed(system).items():
+        match = a["peer"]["gap"]
+        if not match or (b := other.get(match["index"])) is None:
+            continue
+        reverse = b["peer"]["gap"]
+        if not reverse:
+            continue
+        if reverse["index"] != i or any(g["packets"] != ("accepted", "repeat") for g in (match, reverse)):
+            raise ValueError("conflicting peer repeat decisions")
+        edges = [tracks[name]["gaps"][r["gap"]] for name, r in zip(INPUTS, (a, b), strict=True)]
+        for edge, row in zip(edges, (a, b), strict=True):
+            if edge["packet_index"]+1 != row["deliveries"]["packet"]:
+                raise ValueError("misidentified peer repeat")
+        # The gap starts can be offset even on the same driver. Count
+        # common missing mix positions only inside both raw gap intervals.
+        left = max(e["start"] for e in edges)
+        right = min(e["start"]+e["frames"] for e in edges)
+        shared = sum(max(0, min(right, p["start"]+p["frames"])-max(left, p["start"]))
+                     for p in ranges if system in p and mic in p)
+        if shared > min(a["peer"]["shared"], b["peer"]["shared"]):
+            raise ValueError("inconsistent paired repeat loss")
+        offset = edges[1]["start"]-edges[0]["start"]
+        delta = b["deliveries"]["rejected_step"]-a["deliveries"]["rejected_step"]
+        for row, peer, sign in ((a, b, 1), (b, a, -1)):
+            row["peer"]["repeat"] = dict(packet=peer["deliveries"]["packet"],
+                                         start_offset=sign*offset, tick_offset=sign*delta,
+                                         overlap=max(0, right-left), shared=shared)
+
+
 def shared_losses(tracks, ranges):
     """Count common missing positions once, even if the input gaps have different owners."""
     def classify(part, name):
@@ -766,6 +802,7 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
         for row in result[name]["repeat_windows"] or ():
             edge = tracks[name]["gaps"][row["gap"]]
             row["peer"] = repeat_peer(name, peer, tracks[peer], edge, row, ranges)
+    pair_repeats(result, tracks, ranges)
     shared = shared_losses(tracks, ranges)
     total = sum(row["frames"] for row in shared)
     for view in result.values():
