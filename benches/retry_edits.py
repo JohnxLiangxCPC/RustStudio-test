@@ -67,7 +67,8 @@ def compare_segments(separate, continuous, lengths):
     return result
 
 
-def decode(folder, frames, segments, step, ends, *, on_decode=None, microphone_marker=None):
+def decode(folder, frames, segments, step, ends, *, on_decode=None, microphone_marker=None,
+           system_hz=660):
     def pcm(source, stream=None):
         values = array("f", subprocess.check_output(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
@@ -95,8 +96,10 @@ def decode(folder, frames, segments, step, ends, *, on_decode=None, microphone_m
     # The window reader expects complete packets, but analyzes only presented frames.
     separate.extend([0.] * (len(continuous)-len(separate)))
     result = dict(windows=frames//SHORT, edits=report,
-                  independent=weak_stereo_windows(separate, frames, microphone_marker=microphone_marker),
-                  continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
+                  independent=weak_stereo_windows(separate, frames, microphone_marker=microphone_marker,
+                                                  system_hz=system_hz),
+                  continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker,
+                                                 system_hz=system_hz))
     if ends is not None:
         result["edges"] = dict(independent=recovery_edges(separate, frames, ends),
                                continuous=recovery_edges(continuous, frames, ends))

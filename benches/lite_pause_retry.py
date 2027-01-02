@@ -739,8 +739,11 @@ def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=Fa
         if not aac_edits:
             raise ValueError("players require --aac-edits")
         row["players"] = True
+    # Only the marker verifier supports a separated playback tone.
+    # Timed cuts and external players still analyze the 660 Hz fixture.
+    separated = input_marker and system_hz == 2640 and not players and cut_delay_ms is None
     if aac_edits:
-        if system_hz != 660:
+        if system_hz != 660 and not separated:
             raise ValueError("edited AAC retry analysis expects the 660 Hz system tone")
         row["aac_edits"] = True
     if input_marker:
@@ -752,7 +755,8 @@ def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=Fa
             raise ValueError("early first interruption requires repeated first-take outages")
         row["first_delay_ms"] = first_delay_ms
     if system_hz != 660 or retry_delay_ms != 300:
-        if not repeat or system_hz not in (660, 2640) or retry_delay_ms not in (140, 300):
+        if (not repeat and not (separated and retry_delay_ms == 300)
+                or system_hz not in (660, 2640) or retry_delay_ms not in (140, 300)):
             raise ValueError("tone and timing controls require a repeated access trial")
         row.update(system_hz=system_hz, retry_delay_ms=retry_delay_ms)
     if repeat is not None:

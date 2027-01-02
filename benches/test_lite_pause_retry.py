@@ -454,6 +454,14 @@ system pause return: 1 dequeue"""
                 row = run(Path(__file__), Path(__file__), case, input_marker=True)
                 self.assertTrue(row["input_marker"])
                 self.assertNotIn("repeat", row)
+            row = run(Path(__file__), Path(__file__), "switch-mic", input_marker=True,
+                      aac_edits=True, system_hz=2640)
+            self.assertEqual(row["system_hz"], 2640)
+            self.assertTrue(row["aac_edits"])
+            for options in (dict(), dict(players=True, input_marker=True),
+                            dict(input_marker=True, retry_delay_ms=140)):
+                with self.assertRaises(ValueError):
+                    run(None, None, "switch-mic", aac_edits=True, system_hz=2640, **options)
             with self.assertRaisesRegex(ValueError, "microphone switch"):
                 run(None, None, "mic", input_marker=True)
 

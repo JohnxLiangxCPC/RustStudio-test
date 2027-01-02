@@ -1171,7 +1171,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
     if edited:
         audio = retry_edits.decode(folder, pictures * step, segments, step, ends,
-                                   on_decode=on_decode, microphone_marker=microphone_marker)
+                                   on_decode=on_decode, microphone_marker=microphone_marker, system_hz=system_hz)
     else:
         audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends, system_hz=system_hz,
                                      on_decode=on_decode, microphone_marker=microphone_marker)
