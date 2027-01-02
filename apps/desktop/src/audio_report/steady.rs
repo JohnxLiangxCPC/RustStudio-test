@@ -56,7 +56,9 @@ pub(crate) fn short_period(take: &crate::Recorder) -> Option<String> {
     };
     let description = match (affected(0), affected(1)) {
         (Some(a), Some(b)) if a == b => format!("Both inputs stayed at {a} frames"),
-        (Some(a), Some(b)) => format!("System audio stayed at {a} frames and the microphone at {b}"),
+        (Some(a), Some(b)) => {
+            format!("System audio stayed at {a} frames and the microphone at {b}")
+        }
         (Some(a), None) => format!("System audio stayed at {a} frames"),
         (None, Some(b)) => format!("The microphone stayed at {b} frames"),
         _ => return None,
