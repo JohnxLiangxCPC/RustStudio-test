@@ -95,9 +95,8 @@ fn earlier(
 // Runnable wait overlaps those phases and must never be added to them.
 fn direct(poll: Option<&NativePollTiming>, frames: u64) -> Option<char> {
     let poll = poll?;
-    let long = |ns: u128| {
-        ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(frames) * 1_000_000_000
-    };
+    let long =
+        |ns: u128| ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(frames) * 1_000_000_000;
     let (event, after) = recording_wait::final_event_ns(poll)?;
     if poll.intervening_polls != 0 || long(event.into()) {
         return None;
@@ -192,7 +191,11 @@ impl Tail {
         writeln!(out, "Private tail callbacks {name}: {}", self.0.len())?;
         for (i, edge) in self.0.iter().enumerate() {
             let index = MAX_GAPS + i;
-            write!(out, "Private tail callback {name}: {index} {} ", edge.packet)?;
+            write!(
+                out,
+                "Private tail callback {name}: {index} {} ",
+                edge.packet
+            )?;
             if let Some(sample) = &edge.callback {
                 let (low, high) = anchor.offset(sample.first, edge.after);
                 writeln!(
@@ -343,7 +346,10 @@ mod tests {
         poll.input_after_first = Some(ns(181));
         assert!(Callback::read(&prior, &current, &poll).is_none());
         poll.input_after_first = Some(ns(180));
-        assert_eq!(Callback::read(&prior, &current, &poll).unwrap().remaining, 0);
+        assert_eq!(
+            Callback::read(&prior, &current, &poll).unwrap().remaining,
+            0
+        );
         current.dequeued += ns(1);
         assert!(Callback::read(&prior, &current, &poll).is_none());
     }
