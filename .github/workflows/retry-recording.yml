@@ -1,7 +1,7 @@
-name: Check measured player buffer advice under load without profiling
+name: Audit rejected successor coordinates in staggered 128 and 512 frame trials
 on:
   push:
-    branches: [probe/measured-player-hints-1057-20270102]
+    branches: [probe/reject-step-check-1058-20270102]
 permissions:
   contents: read
 env:
@@ -41,6 +41,21 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Shift three stamps per route in this disposable test build only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("apps/studio-cli/src/audio_probe.rs")
+          s = p.read_text()
+          marker = "            // Only the first packet per input may start a new sequence."
+          assert s.count(marker) == 1
+          s = s.replace(marker, """            let mut packet = packet;
+                      if matches!((i, self.stats[i].stamps.packets), (0, 1000 | 3000 | 5000) | (1, 1500 | 3500 | 4500)) {
+                          packet.first_sample += packet.samples.len() as u64;
+                      }
+          """ + marker)
+          p.write_text(s)
+          PY
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
@@ -64,15 +79,13 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=3
-              for n in 256 128 512; do
-                mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
+              for n in 128 512; do
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
-                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -85,17 +98,13 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          assert len(rows)==3
+          assert len(rows)==2
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               counts=r.get("worker_iterations",{})
               clocks=r.get("packet_clocks",{})
               lengths=[len(r.get("packets",{}).get(k,{}).get("gaps",[])) for k in ("system","microphone")]
-              assert r["external"].startswith("allowed=3 ")
-              print("::notice::hints",num,r["playback_hints"],r.get("rejected_mix"))
-              for hint in r["playback_hints"].values():
-                  assert hint["request"]==960 and hint["maximum"]==(256,128,512)[num-1]
-              print("::notice::recorder",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),lengths,counts["frames"],counts["prior_callbacks"],r.get("capture_schedule",{}).get("wait_ns"))
+              print("::notice::recorder",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),lengths,counts,clocks)
               assert r["stage"]=="complete" and r["profiler"] is False and r["gap_trace"] is True
               assert len(r["files"])==7 and r["extra_encoder_fps"]==30
               assert r["priority"]["cpu_ns"]>0 and r["capture_schedule"]["inner_ns"]>55000000000
@@ -107,6 +116,24 @@ jobs:
                   seen=[g["dispatch"].get("iteration") for g in gaps]
                   assert all(not x or x["request_ms"]==10 for x in seen)
               assert not r.get("rejection_error")
-              assert not any(t["omitted"] for t in r["rejections"].values())
-              print("::notice::coverage",num,[(k,len(t["rows"]),len(r["repeat_mix"][k])) for k,t in r["rejections"].items()])
+              n=num
+              print("::notice::unions",n,r["rejected_mix"],r["capture_schedule"])
+              for route in ("system","microphone"):
+                  trace=r["rejections"][route]
+                  assert not trace["omitted"]
+                  pairs=r["repeat_mix"][route]
+                  snaps=trace.get("repeated_returns",{}).get("snapshots",{}).get("rows",[])
+                  assert len(pairs)==len(snaps)
+                  gaps=r["packets"][route]["gaps"]
+                  points=[(x["packet"],x["frames"],x.get("start_step"),x["mix_overlap"]) for x in trace["rows"]]
+                  total=lambda k:sum(x[k]["missing"] for x in pairs)
+                  print("::notice::checks",num,route,len(points),points[:6],len(pairs),total("prior"),total("repeat"))
+                  forced=({1001,3001,5001} if route=="system" else {1501,3501,4501})
+                  period=(128,512)[num-1]
+                  found=[x for x in pairs if x["packet"] in forced]
+                  assert len(found)==3
+                  assert all(x["prior"]==dict(positions=period,missing=period) and x["repeat"]==dict(positions=period,missing=0) for x in found)
+                  links=[(x["packet"],x.get("cycle_step")) for x in trace["rows"] if x["packet"] in forced]
+                  print("::notice::steps",num,route,links,r["playback_hints"][route])
+                  assert len(links)==3
           PY

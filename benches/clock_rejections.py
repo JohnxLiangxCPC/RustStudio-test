@@ -303,6 +303,11 @@ def annotate(text, name, sizes, track, stamps, lower, upper):
                                         or row["start_step"] != gap["prior_frames"]+gap["frames"]
                                         or row["cycle_step"] != int(pair[1])-int(pair[0])):
                 raise ValueError("rejected returning packet disagrees with gap")
+            # The following delivery can repeat the PCM start even while
+            # the graph advances. Reconstruct both coordinates separately.
+            if role == "following" and (cycle-row["cycle_step"] != int(pair[1])
+                                        or row["start"]-row["start_step"] != gap["start"]+gap["frames"]):
+                raise ValueError("rejected successor disagrees with return")
             links.setdefault(number, []).append(dict(gap=i, role=role))
     repeats = repeat_count(text, name, sizes, track["gaps"], (int(p) for _, p in packets),
                            rows, result["omitted"])

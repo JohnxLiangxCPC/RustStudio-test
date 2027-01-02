@@ -142,6 +142,27 @@ microphone rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intac
         with self.assertRaises(ValueError):
             rejected(self.text, "system", self.sizes | dict(rejected_frames=128))
 
+    def test_rejected_successor_reconstructs_both_return_coordinates(self):
+        # Packet 4 starts at 192 on tick 48256. Packet 5 is not classified
+        # as a repeated start. Its own offsets still have to recover packet 4.
+        text = """system: test, rejected 1, latest rate unavailable
+system clock rejections: 1 retained, 0 omitted, 0 omitted frames
+system clock rejection: packet 5 starts 320 for 128 frames, cycle 48255, steps start 128 cycle -1, reasons none, empty none
+system gap trace: 1 intervals, 0 omitted
+system gap cycles: 48000 to 48256, missing 128 input frames
+system gap native: 0 packet 4 driver 256, available 1 to 1"""
+
+        def read(sample):
+            return annotate(sample, "system", self.sizes | dict(rejected_frames=128),
+                            self.track, None, None, None)
+
+        row, = read(text)["rows"]
+        self.assertEqual(row["neighbors"], [dict(gap=0, role="following")])
+        for old, new in (("cycle -1", "cycle 0"), ("48255", "48254"), ("320", "321"),
+                         ("start 128", "start 127")):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "successor"):
+                read(text.replace(old, new))
+
     def test_live_repeats_use_adjacent_packet_indices_even_when_cycles_advance(self):
         text = """microphone: 128/256 aligned frames, rejected 1, latest rate unavailable
 microphone clock rejections: 1 retained, 0 omitted, 0 omitted frames
@@ -156,6 +177,8 @@ microphone rejected repeated starts immediately after one-packet gaps: 1"""
             return annotate(data, "microphone", sizes, track, Counter(), 1, 50000)
 
         self.assertEqual(read(text)["repeated_returns"], dict(reported=1, located=1, upper=1))
+        with self.assertRaisesRegex(ValueError, "successor"):
+            read(text.replace("start 0 cycle 256", "start 0 cycle 255"))
         self.assertEqual(read(text, sizes | dict(max_frames=256))["repeated_returns"],
                          dict(reported=1, located=0, upper=1))
         old, line = text.rsplit("\n", 1)
