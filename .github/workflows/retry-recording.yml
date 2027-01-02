@@ -1,7 +1,7 @@
-name: Verify locked builds and first rejected repeat comparison
+name: Verify repeat packet length limits on both recordings
 on:
   push:
-    branches: [probe/workspace-repeat-1181-20270102]
+    branches: [probe/verify-repeat-lengths-1182-20270102]
 permissions:
   contents: read
 env:
@@ -17,63 +17,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
-        shell: bash
-        run: |
-          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs
-          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered/runs.rs
-          cd benches
-          python3 -B -m unittest test_lite_compare test_lite_retry_visibility test_lite_pause_retry test_lite_gap_markers test_compact_audio test_compact_source test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 6
-        shell: bash
-        run: |
-          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
-            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
-          fi
-          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
-          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
-            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
-            exit 1
-          }
-      - name: Verify the saved report and interactive setting
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- rejected_repeat_after_gap --test-threads=1
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- rejected_repeat_after_gap audio_report::comparison:: audio_report::preview_clipboard:: --test-threads=1
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-
-
-      - name: Verify Lite preview formatting
-        if: always()
+      - name: Cross-check saved and interrupted reports
+        working-directory: benches
         run: |
           set -o pipefail
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report/steady.rs apps/desktop/src/audio_report/preview_clipboard.rs | tee "$RUNNER_TEMP/format" || {
-            head -50 "$RUNNER_TEMP/format" | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          }
+          python3 -B -m unittest test_compact_xruns test_lite_retry_visibility test_lite_pause_retry test_lite_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Review changed Rust blocks in the reduced snapshot
         if: always()
         run: |
