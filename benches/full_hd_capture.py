@@ -801,15 +801,21 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
             report["stage"] = "compact gaps"
             summary, tracks, ranges = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
             report["compact_gaps"] = summary
-            if numbered:
-                from compact_source import attach
-                report["stage"] = "compact source"
-                report["compact_source"] = attach(packet_text, report["input_sizes"]["system"], tracks["system"])
-            if profile is not None:
-                from compact_xruns import analyze
-                report["stage"] = "compact profiler"
-                report["compact_xruns"] = analyze(*profile, points, packet_text, report["input_sizes"],
-                                                  summary, tracks, ranges)
+            try:
+                if numbered:
+                    from compact_source import attach
+                    report["stage"] = "compact source"
+                    report["compact_source"] = attach(packet_text, report["input_sizes"]["system"], tracks["system"])
+            finally:
+                # A full source table can truncate independently of either
+                # follower. Keep the measured counters but fail the take.
+                if profile is not None:
+                    from compact_xruns import analyze
+                    stage = report["stage"]
+                    report["stage"] = "compact profiler"
+                    report["compact_xruns"] = analyze(*profile, points, packet_text, report["input_sizes"],
+                                                      summary, tracks, ranges)
+                    report["stage"] = stage
         elif packet_text is not None:
             report["stage"] = "packet clocks"
             check_packet_recording(report, packet_text)

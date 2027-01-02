@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import compact_source as source
 import full_hd_capture as hd
@@ -38,6 +39,30 @@ system channel failures: 0 retained, 0 omitted"""
                          ("system channel failures", "other")):
             with self.assertRaises(ValueError):
                 source.attach(text.replace(old, new), sizes, track)
+
+    def test_incomplete_labels_keep_the_profiler_and_still_fail_the_take(self):
+        text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted
+system numbered repeat: 2 0 256 128 384
+system label runs: 1 retained, 4 packets omitted
+system label run: 0 0 1"""
+        sizes = dict(packets=5, min_frames=128, max_frames=128)
+        report = dict(input_sizes=dict(system=sizes), capture={})
+        track = dict(events={2: dict(cycle=12345)}, rejected={2})
+        with (patch("compact_gaps.summarize", return_value=({}, {"system": track}, [])),
+              patch("compact_xruns.analyze", return_value={"system": {"xruns": 3}}) as compare,
+              patch.object(hd, "verify_files", return_value=[1]),
+              patch.object(hd, "capture_schedule", return_value={"wait_ns": 17}),
+              self.assertRaisesRegex(ValueError, "truncated system label runs")):
+            hd.finish_ordinary(report, None, (0, 1), packet_text=text, compact=True,
+                               profile=(None, {}), numbered=True)
+        compare.assert_called_once()
+        self.assertEqual(report["compact_xruns"]["system"]["xruns"], 3)
+        self.assertEqual(report["stage"], "compact source")
+        self.assertNotIn("compact_source", report)
+        self.assertNotIn("source", track["events"][2])
+        self.assertNotIn("12345", str(report))
+        self.assertEqual(report["files"], [1])
+        self.assertEqual(report["capture_schedule"], {"wait_ns": 17})
 
     def test_numbered_compact_probe_needs_profiled_128_frame_playback(self):
         for flags in (dict(compact_gap_tail=True, player_frames=128), dict(compact_xruns=True, player_frames=256)):

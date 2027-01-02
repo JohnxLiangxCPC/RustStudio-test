@@ -32,6 +32,7 @@ def attach(text, sizes, track):
         raise ValueError("repeat order disagrees with numbered playback")
     history = coverage(data, track["rejected"])
     by_order = Counter()
+    pending = {}
     for sample, repeat in zip(data["events"], history["repeats"], strict=True):
         packet, labels = sample["packet"], sample["labels"]
         kind = order(labels)
@@ -39,9 +40,11 @@ def attach(text, sizes, track):
         # A labelled refusal may have been supplied earlier or later. Keep
         # whole-take bounds separate from local four-packet ordering.
         item = signal(labels)
-        events[packet]["source"] = dict(order=kind, steps=item["steps"],
-                                         next_labels=item["next_labels"],
-                                         absent=repeat["absent_from_accepted"])
+        pending[packet] = dict(order=kind, steps=item["steps"], next_labels=item["next_labels"],
+                               absent=repeat["absent_from_accepted"])
+    # The profiler can still use the original events if a later bracket fails.
+    for packet, result in pending.items():
+        events[packet]["source"] = result
     return dict(verified=data["verified"], packets=data["packets"], orders=dict(by_order),
                 unknown=history["unknown_packets"], distinct_rejected=history["distinct_rejected"],
                 absent=history["rejected_absent_from_accepted"])
