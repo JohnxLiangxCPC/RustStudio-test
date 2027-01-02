@@ -76,6 +76,36 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(y["system"]["return_wake"]["driver_to_callback"], "no_callback")
         self.assertEqual(y["microphone"]["return_wake"]["follower"], "inside")
 
+    def test_rejected_callback_uses_the_correct_graph_reference_and_transfer(self):
+        def cycle(t):
+            stamp = t*3_000_000
+            driver = dict(status="finished", signal=stamp, awake=stamp+10, finish=stamp+20)
+            follower = dict(status="finished", signal=stamp+30, awake=stamp+40, finish=stamp+90)
+            return dict(stamp=stamp, flags=0, sequence=t, driver_observation=driver, followers=dict(node=follower))
+        history = [cycle(t) for t in range(1, 5)]
+        times = {144*t: [t-1] for t in range(1, 5)}
+        callback = dict(from_cycle_ns=[40, 50], prior_frames=144, to_dequeue_ns=20)
+        edge = dict(after=288, unique_clock=True, callback=callback)
+        def read(step, elapsed, same=False):
+            transfers = dict(steps=dict(callback_ns=elapsed), prior=dict(callback_to_dequeue_ns=20),
+                             current=dict(dequeue_ns=elapsed or 0, callback_to_dequeue_ns=20, same_dispatch=same))
+            row = dict(deliveries=dict(rejected_step=step), transfers=transfers)
+            return compact.rejected_wake(history, times, "node", edge, row)
+        self.assertEqual(read(0, 15), ("below", "inside"))
+        self.assertEqual(read(0, 3_000_015), ("reached", "after"))
+        self.assertEqual(read(144, 3_000_015), ("below", "inside"))
+        self.assertEqual(read(144, 15), ("early", "before"))
+        self.assertEqual(read(144, None), ("no_callback", None))
+        self.assertEqual(read(288, 10), ("unmatched", None))
+        self.assertEqual(read(-144, 10), ("unmatched", None))
+        with self.assertRaises(ValueError):
+            read(0, 15, True)
+        times[432].append(3)
+        self.assertEqual(read(144, 15), ("unmatched", None))
+        times[432].pop()
+        history[-1]["sequence"] += 1
+        self.assertEqual(read(144, 15), ("unmatched", None))
+
     def test_return_transfer_checks_detailed_callback_and_compact_wait(self):
         prior = dict(dequeue_ns=100, delivery_ns=151, wait_ns=0, callback_to_dequeue_ns=37)
         edge = dict(intervals_ns=(100, 151), wait_ns=0, callback=dict(to_dequeue_ns=37))
@@ -85,6 +115,10 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
                 compact.check_return_transfer(edge, dict(prior, **{key: prior[key]+1}))
         tail = dict(frames=128, wait_class="S")
         compact.check_return_transfer(tail, prior)
+        compact.check_return_transfer(dict(tail, callback=edge["callback"]), prior)
+        for bad in (None, dict(to_dequeue_ns=38)):
+            with self.assertRaisesRegex(ValueError, "callback disagrees"):
+                compact.check_return_transfer(dict(tail, callback=bad), prior)
         for wait in (None, 2666667):
             with self.assertRaises(ValueError):
                 compact.check_return_transfer(tail, dict(prior, wait_ns=wait))

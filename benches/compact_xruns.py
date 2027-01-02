@@ -34,15 +34,15 @@ def check_return_transfer(edge, prior):
         if (edge["intervals_ns"] != (prior["dequeue_ns"], prior["delivery_ns"])
                 or edge["wait_ns"] != prior["wait_ns"]):
             raise ValueError("return timing disagrees with the gap")
-        if "callback" in edge and ((edge["callback"] or {}).get("to_dequeue_ns")
-                                   != prior["callback_to_dequeue_ns"]):
-            raise ValueError("return callback disagrees with the gap")
     elif "frames" in edge:
         # Repeat pairs require a gap exactly one packet wide.
         wait = prior["wait_ns"]
         kind = "U" if wait is None else "L" if wait*48000 >= edge["frames"]*10**9 else "S"
         if edge["wait_class"] != kind:
             raise ValueError("return wait disagrees with compact gap")
+    if "callback" in edge and ((edge["callback"] or {}).get("to_dequeue_ns")
+                               != prior["callback_to_dequeue_ns"]):
+        raise ValueError("return callback disagrees with the gap")
 
 
 def rejection_tick(match, observed):
@@ -419,6 +419,40 @@ def return_wake(cycle, node, edge):
     return ReturnWake(delay, follower)
 
 
+def rejected_wake(history, by_frame, node, edge, row):
+    """Project the callback interval to the rejected delivery's own graph reference."""
+    from pipewire_cycles import cycle_reference_ns
+
+    step = (row.get("deliveries") or {}).get("rejected_step")
+    if step is None or not edge["unique_clock"]:
+        return ReturnWake("unmatched", None)
+    origin = edge["after"]
+    target = origin+step
+    first, last = by_frame.get(origin, ()), by_frame.get(target, ())
+    if len(first) != 1 or len(last) != 1:
+        return ReturnWake("unmatched", None)
+    i, j = first[0], last[0]
+    # A repeated packet start may refer to the same graph sample. Do not
+    # advance to the next profiler cycle unless its clock actually matches.
+    if (j < i or j+1 == len(history)
+            or history[j+1]["sequence"]-history[i]["sequence"] != j+1-i):
+        return ReturnWake("unmatched", None)
+    transfers = row.get("transfers") or {}
+    elapsed = (transfers.get("steps") or {}).get("callback_ns")
+    sample = edge.get("callback")
+    if elapsed is None or not sample:
+        return ReturnWake("no_callback", None)
+    prior, current = transfers["prior"], transfers["current"]
+    if (not unsigned_clock(elapsed) or prior["callback_to_dequeue_ns"] != sample["to_dequeue_ns"]
+            or current["callback_to_dequeue_ns"] is None or current["same_dispatch"]
+            or elapsed != current["dequeue_ns"]+sample["to_dequeue_ns"]-current["callback_to_dequeue_ns"]):
+        raise ValueError("invalid rejection callback interval")
+    offset = elapsed + cycle_reference_ns(origin) - cycle_reference_ns(target)
+    bounds = [t+offset for t in sample["from_cycle_ns"]]
+    observation = dict(after=target, callback=dict(from_cycle_ns=bounds, prior_frames=sample["prior_frames"]))
+    return return_wake(history[j], node, observation)
+
+
 def trigger_spacing(cycles, start, end, node):
     """Compare adjacent submissions, without inferring an unobserved completion."""
     last, following = cycles[end], cycles[end+1]
@@ -634,6 +668,8 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             row["capture_bounds"] = capture_bounds(history, by_frame, edge, start, end, node, peer)
             row["callback"] = edge.get("callback")
             if "rejection_tick" in row:
+                row["return_wake"] = edge["return_wake"]._asdict()
+                row["rejected_wake"] = rejected_wake(history, by_frame, node, edge, row)._asdict()
                 # None leaves unresolved endpoints distinct from a bounded
                 # interval in which no scheduled timestamp was repeated.
                 row["wide_steps"] = ([wide_report(r) for r in edge["wide_steps"]]
