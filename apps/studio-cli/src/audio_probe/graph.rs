@@ -1358,6 +1358,36 @@ impl Stats {
         Some(result)
     }
 
+    /// Join only accepted stereo silence starting at the returning delivery.
+    /// A clock reset may place a different packet at the same mix positions.
+    fn write_stereo_returns(
+        &self,
+        out: &mut impl std::io::Write,
+        name: &str,
+    ) -> std::io::Result<()> {
+        let mut runs = self.zero_packets.runs.iter().peekable();
+        for (index, gap) in self.trace.iter().flatten().enumerate() {
+            while runs.next_if(|run| run.sequence < gap.packet).is_some() {}
+            let Some(run) = runs.next_if(|run| run.sequence == gap.packet) else {
+                continue;
+            };
+            if run.channels != 3 {
+                continue;
+            }
+            let [neither, left, right, both, missing] = run.mixed;
+            let other = neither + left + right;
+            let Some(unchecked) = run.frames.checked_sub(other + both + missing) else {
+                continue;
+            };
+            writeln!(
+                out,
+                "{name} stereo silence after gap {index} began at packet {}. The retained run had {} accepted packets and {} frames. Before gain at those positions, {both} frames were zero on both channels, {other} had signal, {missing} were missing and {unchecked} were unchecked.",
+                run.sequence, run.packets, run.frames
+            )?;
+        }
+        Ok(())
+    }
+
     fn write_deliveries(
         &self,
         out: &mut impl std::io::Write,
@@ -1370,6 +1400,7 @@ impl Stats {
             self.zero_packets.len(),
             self.zero_packets.omitted
         )?;
+        self.write_stereo_returns(out, name)?;
         // Match positions, not packet identity. A clock reset can replace
         // earlier samples. Exclude synthetic fill and partially checked runs.
         if let Some(run) = self
@@ -2164,6 +2195,56 @@ mod tests {
     fn trace(stats: &mut Stats, cycle: u64, first: u64, samples: &[studio_media::Stereo]) {
         let current = Stats::test_boundary(time(cycle, cycle), first, samples.len() as u64);
         stats.trace_zeros(&current, samples);
+    }
+
+    #[test]
+    fn stereo_return_separates_missing_unchecked_and_replaced_positions() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (i, start) in [0, 256, 384, 512].into_iter().enumerate() {
+            let sample = if i == 0 { [1.0; 2] } else { [0.0; 2] };
+            trace(&mut stats, start, start, &[sample; 128]);
+            stats.observe(time(start, start), start, 128);
+            stats.accept_clock(i as u64);
+        }
+        let mut input = ClockedInput::default();
+        input.push(256, &[[0.0; 2]; 128], false).unwrap();
+        input.push(384, &[[0.0, 1.0]; 64], false).unwrap();
+        let mut pcm = [[0.0; 2]; 480];
+        let coverage = input.read_coverage(0, &mut pcm);
+        stats.observe_zero_read(0, &pcm, &coverage);
+        let mut output = Vec::new();
+        stats.write_stereo_returns(&mut output, "system").unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "system stereo silence after gap 0 began at packet 1. The retained run had 3 accepted packets and 384 frames. Before gain at those positions, 128 frames were zero on both channels, 64 had signal, 32 were missing and 160 were unchecked.\n"
+        );
+    }
+
+    #[test]
+    fn stereo_return_requires_the_exact_accepted_delivery() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (n, start, frame) in [
+            (0, 0, [1.0; 2]),
+            (1, 256, [0.0; 2]),
+            (2, 256, [0.0; 2]),
+            (3, 512, [1.0, 0.0]),
+            (4, 640, [0.0; 2]),
+            (5, 896, [0.0; 2]),
+        ] {
+            trace(&mut stats, n, start, &[frame; 128]);
+            stats.observe(time(n, n), start, 128);
+            if n != 1 {
+                stats.accept_clock(n);
+            }
+        }
+        let mut output = Vec::new();
+        stats.write_deliveries(&mut output, "mic", 0).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert_eq!(text.matches("stereo silence after gap").count(), 1);
+        assert!(text.contains("mic stereo silence after gap 2 began at packet 5."));
+        assert!(text.contains("0 were missing and 128 were unchecked."));
     }
 
     #[test]
