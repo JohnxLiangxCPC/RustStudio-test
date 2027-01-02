@@ -550,7 +550,7 @@ def review(row, text, first, saved, inspect):
     edited = row.get("aac_edits", False)
     first_report, retry_report = text.split("Lite finished first attempt.")
     repeat = row.get("repeat")
-    traced = row.get("packet_edges", False) or bool(repeat) or bool(row.get("return_tones"))
+    traced = any(row.get(key) for key in ("packet_edges", "repeat", "return_tones", "input_marker"))
     first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
     retry_order = [retry] * (2 if repeat in ("retry", "both") else 1) if retry else []
     before = marker_counts(text, first_order, "archived", traced=traced)

@@ -1903,7 +1903,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 audio["RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING"] = "1"
             if row.get("return_tones"):
                 audio.update(RUSTSTUDIO_PRIVATE_RETURN_TONES="1", RUSTSTUDIO_PRIVATE_MIX_RUNS="1")
-            if row.get("packet_edges") or row.get("repeat") or row.get("return_tones"):
+            # Private input and limiter windows are collected by the gap tracer.
+            if row.get("packet_edges") or row.get("repeat") or row.get("return_tones") or row.get("input_marker"):
                 if row.get("packet_edges") and not profile:
                     raise ValueError("missing packet edge profiler")
                 audio.update(RUSTSTUDIO_PRIVATE_TRACE_GAPS="1", RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT="1")
