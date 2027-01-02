@@ -160,6 +160,9 @@ def packet_summary(track, result):
             checked_repeats(track)
             result["timestamp_gaps"] = track["timestamp_gaps"]
             result["repeated_returns"] = track["repeated_returns"]
+            if "snapshots" in track["repeated_returns"] and "gap_adjustments" in track:
+                from probe_handoffs import repeat_gaps
+                result["repeat_gaps"] = repeat_gaps(track)
         if "rejected_positions" in track:
             result["rejected_samples"] = rejected_samples(dict(rejected_frames=dropped,
                                                                rejected_positions=track["rejected_positions"]))

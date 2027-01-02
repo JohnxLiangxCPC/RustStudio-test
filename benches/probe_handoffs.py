@@ -76,6 +76,45 @@ def checked(track, rows):
     return result
 
 
+def repeat_gaps(track):
+    """Join validated snapshots to the preceding return, never by timestamp alone."""
+    trace = track["gap_adjustments"]
+    gaps = {e["packet"]: i for i, e in enumerate(trace["events"])}
+    last = max(gaps, default=0)
+    snapshots = track["repeated_returns"]["snapshots"]
+    changes = {e["packet"]: e for e in track.get("packet_transitions", {}).get("events", [])}
+    handoffs = checked(track, track["gap_handoffs"]) if "gap_handoffs" in track else None
+    rows = []
+    beyond = 0
+    for snapshot in snapshots["rows"]:
+        packet, size = snapshot["packet"], snapshot["frames"]
+        returned = packet-1
+        # The three deliveries share one size. A switch into the first
+        # packet is possible, but the two accepted packets cannot be refused.
+        entry = changes.get(packet-2)
+        if (packet in changes or returned in changes or packet in gaps
+                or entry and (entry["after"] != size or entry["clock"] == "rejected")):
+            raise ValueError("repeat conflicts with packet boundaries")
+        if returned not in gaps:
+            if returned <= last or not trace["omitted"]:
+                raise ValueError("no gap at repeated return")
+            beyond += 1
+            continue
+        i = gaps[returned]
+        gap = trace["events"][i]
+        if size != gap["prior"] or size != gap["offset"]:
+            raise ValueError("repeat disagrees with prior gap length")
+        row = dict(packet=packet, returning=returned, frames=size, intact=snapshot["intact"])
+        if handoffs is not None:
+            row.update(handoffs[i], wait_ns=track["gap_handoffs"][i]["wait_ns"])
+        rows.append(row)
+    # Snapshots and gaps have independent 64-event limits. Once the repeat
+    # inventory fills up, any later returns must also be outside the gap prefix.
+    if beyond+snapshots["omitted"] > trace["omitted"]:
+        raise ValueError("not enough omitted gaps for repeated returns")
+    return dict(rows=rows, beyond_gaps=beyond, omitted=snapshots["omitted"])
+
+
 def review_handoffs(track):
     rows = track["gap_handoffs"]
     result = summary(checked(track, rows))

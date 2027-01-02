@@ -14,7 +14,70 @@ system returning packets: 1 of 2 traced gaps with runnable wait below prior dura
 """
 
 
+def repeated():
+    data = saved(TRACE)
+    track = data["system"]
+    track["packet_sizes"].update(raw_frames=172800960, rejected_frames=480)
+    track["packet_counts"].update(raw=360002, rejected=1)
+    event = dict(packet=360001, frames=480, intact=True,
+                 gap=dict(open=480, occupied=0, passed=0, expired=0, pending=0),
+                 returned=dict(equal=8, different=472, passed=0, expired=0, holes=0, pending=0))
+    track["repeated_returns"] = dict(reported=1, positions=dict(equal=8, different=472, unavailable=0),
+                                     windows=dict(open=480, occupied=0, unavailable=0, intact=1),
+                                     snapshots=dict(rows=[event], omitted=0))
+    return data
+
+
 class Review(unittest.TestCase):
+    def test_saved_repeat_selects_the_return_not_the_peak_or_rejection(self):
+        import json
+        data = repeated()
+        track = data["system"]
+        track["repeat_gaps"] = dict(rows=[dict(packet=42)])
+        for wait, short in ((None, None), (9999999, True), (10000000, False)):
+            track["gap_handoffs"][1].update(wait_ns=wait, consumer_ns=9999740)
+            result = review(json.loads(json.dumps(data)), "synthetic")["baseline"]
+            self.assertEqual(result["any_missing"], 0)
+            self.assertNotIn("repeat_gaps", result["tracks"]["microphone"])
+            mapped = result["tracks"]["system"]["repeat_gaps"]
+            self.assertEqual(mapped, dict(beyond_gaps=0, omitted=0, rows=[
+                dict(packet=360001, returning=360000, frames=480, intact=True,
+                     wait_ns=wait, short_wait=short, handoff_ns=10000000, consumer_ns=9999740,
+                     handoff_reached_period=True)]))
+
+    def test_repeat_does_not_require_timing_in_legacy_reports(self):
+        data = repeated()
+        for name in ("system", "microphone"):
+            del data[name]["gap_handoffs"]
+        summary = review(data, "synthetic")["baseline"]["tracks"]["system"]
+        self.assertEqual(summary["repeat_gaps"]["rows"], [
+            dict(packet=360001, returning=360000, frames=480, intact=True)])
+        for name in ("system", "microphone"):
+            del data[name]["gap_adjustments"]
+        self.assertNotIn("repeat_gaps", review(data, "synthetic")["baseline"]["tracks"]["system"])
+
+    def test_repeat_must_follow_a_single_packet_gap(self):
+        for packet, width in ((360001, 960), (360000, 480), (31, 480)):
+            data = repeated()
+            track = data["system"]
+            track["repeated_returns"]["snapshots"]["rows"][0]["packet"] = packet
+            track["gap_adjustments"]["events"][1]["offset"] = width
+            with self.subTest(packet=packet), self.assertRaisesRegex(ValueError, "repeat"):
+                review(data, "synthetic")
+
+    def test_repeat_after_last_retained_gap_is_not_assigned_to_it(self):
+        data = repeated()
+        track = data["system"]
+        track["timestamp_gaps"] = 65
+        trace = track["gap_adjustments"]
+        trace.update(events=[dict(trace["events"][1], packet=i*2) for i in range(1, 65)], omitted=1)
+        track["gap_handoffs"] = [dict(track["gap_handoffs"][0], packet=i*2) for i in range(1, 65)]
+        result = review(data, "synthetic")["baseline"]["tracks"]["system"]
+        self.assertEqual(result["repeat_gaps"], dict(rows=[], beyond_gaps=1, omitted=0))
+        track["repeated_returns"]["snapshots"]["rows"][0]["packet"] = 44
+        with self.assertRaisesRegex(ValueError, "repeat"):
+            review(data, "synthetic")
+
     def test_restore_peak_by_packet_and_keep_legacy_absence(self):
         tracks = review(saved(TRACE), "synthetic")["baseline"]["tracks"]
         self.assertEqual(tracks["system"]["returning_packets"],
