@@ -52,6 +52,24 @@ system channel failures: 0 retained, 0 omitted"""
             with self.assertRaises(ValueError):
                 source.source_steps(data, dict(track, gaps=track["gaps"]+[dict(packet_index=index, frames=128)]))
 
+    def test_unknown_boundary_keeps_each_side_and_counts_packets_once(self):
+        text = """system numbered packets: 5 of 7 verified, 0 retained, 0 omitted
+system label runs: 3 retained, 0 packets omitted
+system label run: 0 0 1
+system label run: 2 256 1
+system label run: 4 512 3
+system channel failures: 2 retained, 0 omitted
+system channel failure: 1 128 0 0 - 128 0 0 - 0 0
+system channel failure: 3 0 0 1 - 0 0 1 - 128 0"""
+        sizes = dict(packets=7, min_frames=128, max_frames=128)
+        edges = [dict(packet_index=i, frames=128) for i in range(1, 6)]
+        report = source.attach(text, sizes, dict(events={}, rejected=set(), gaps=edges))
+        self.assertEqual(report["unverified"], dict(both_zero=1, discontinuous=1))
+        self.assertEqual([e.get("source_channels") for e in edges],
+                         [("verified", "both_zero"), ("both_zero", "verified"),
+                          ("verified", "discontinuous"), ("discontinuous", "verified"), None])
+        self.assertEqual([e["source_step"] for e in edges], ["unknown"]*4+["continuous"])
+
     def test_incomplete_labels_keep_the_profiler_and_still_fail_the_take(self):
         text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted
 system numbered repeat: 2 0 256 128 384

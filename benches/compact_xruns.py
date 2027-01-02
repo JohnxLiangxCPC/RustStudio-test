@@ -172,6 +172,7 @@ def loss_phases(name, node, history, worker, edges, ranges):
     buckets = {}
     changes = {}
     progress = {}
+    channels = {}
 
     def count(item, part):
         item["missing"] += part["frames"]
@@ -189,6 +190,7 @@ def loss_phases(name, node, history, worker, edges, ranges):
         state = "multiple" if owners else "no_gap"
         if len(owners) == 1:
             edge = edges[owners[0]]
+            period = "other"
             match = scope(history, by_frame, edge["before"], edge["after"])
             if isinstance(match, str):
                 state = match
@@ -196,6 +198,7 @@ def loss_phases(name, node, history, worker, edges, ranges):
                     change, kind = endpoint_change(history, counts, by_frame, edge)
                     charge(changes, kind, change, part)
                     if kind == "mixed":
+                        period = "mixed"
                         clock = irregular_progress(history, by_frame, edge)
                         key = (change, clock, edge.get("source_step"))
                         item = progress.setdefault(key, dict(change=change, clock=clock, source=key[2],
@@ -215,9 +218,16 @@ def loss_phases(name, node, history, worker, edges, ranges):
                 else:
                     phase = "crossing"
                 state = "flat" if counts[left] == counts[stop] else "rise"
+            if edge.get("source_step") == "unknown":
+                prior, returned = edge["source_channels"]
+                key = (period, prior, returned)
+                item = channels.setdefault(key, dict(period=period, prior=prior, returned=returned,
+                                                      missing=0, shared=0))
+                count(item, part)
         charge(buckets, phase, state, part)
     return dict(extra_cycles=dict(before=start, after=len(history)-end-1),
-                deltas=deltas, loss=buckets, endpoint_change=changes, progress=list(progress.values()))
+                deltas=deltas, loss=buckets, endpoint_change=changes, progress=list(progress.values()),
+                channel_edges=list(channels.values()))
 
 
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):

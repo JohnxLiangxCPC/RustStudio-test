@@ -1,7 +1,7 @@
-name: Compare irregular PipeWire spacing to independent source labels
+name: Check stereo evidence at incomplete numbered gap boundaries
 on:
   push:
-    branches: [probe/net-spacing-1099-20270102]
+    branches: [probe/channel-boundaries-1100-20270102]
 permissions:
   contents: read
 env:
@@ -116,6 +116,7 @@ jobs:
                   assert phases["deltas"]["worker"]==view["xruns"]
                   for key in ("missing","shared"):
                       target=sum(v[key] for kind,v in phases["loss"].get("unassigned",{}).items() if kind in ("irregular","ambiguous"))
+                      assert sum(v[key] for v in phases["channel_edges"] if v["period"]=="mixed")==sum(v[key] for v in phases["progress"] if v["source"]=="unknown")
                       assert sum(v[key] for v in phases["progress"])==sum(v[key] for v in phases["endpoint_change"].get("mixed",{}).values())
                       assert all((v["source"] is not None)==(name=="system" and complete) for v in phases["progress"])
                       assert sum(v[key] for row in phases["endpoint_change"].values() for v in row.values())==target
@@ -137,7 +138,9 @@ jobs:
                   assert sum(view["increments"].values())==view["xruns"]
                   assert sum(view["scopes"].values())==data["detailed"]+data["compact"]
                   assert sum(data["mix"].values())==r["capture"][name]
-              if complete: assert 0<obs["source"]["runs"]<=512
+              if complete:
+                  assert 0<obs["source"]["runs"]<=512
+                  assert sum(obs["source"]["unverified"].values())==obs["source"]["packets"]-obs["source"]["verified"]
               print("::notice::profile",num,json.dumps(obs,separators=(",",":")))
           assert all(r["stage"]=="compact coverage" for r in rows)
           PY

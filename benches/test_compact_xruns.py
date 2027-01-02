@@ -143,10 +143,26 @@ class CompactXruns(unittest.TestCase):
             history = [dict(sequence=i, stamp=t*10**9//48000, duration=144, inputs=dict(node=0))
                        for i, t in enumerate(stamps)]
             edge = dict(before=144, after=432+width, frames=144, source_step=label)
+            if label == "unknown":
+                edge["source_channels"] = ("left_zero", "invalid")
             ranges = [dict(system=dict(gaps=[0]), frames=112), dict(system=dict(gaps=[0]), frames=32)]
             result = compact.loss_phases("system", "node", history, history[1:4], [edge], ranges)
             self.assertEqual(result["progress"], [dict(change="flat", clock=progress, source=label,
                                                        missing=144, shared=0)])
+
+            expected = dict(period="mixed", prior="left_zero", returned="invalid", missing=144, shared=0)
+            self.assertEqual(result["channel_edges"], [expected] if label == "unknown" else [])
+
+    def test_only_unique_unknown_edges_contribute_channel_loss(self):
+        history = [dict(sequence=i, stamp=i*3000000, duration=144, inputs=dict(node=0))
+                   for i in range(5)]
+        edge = dict(before=144, after=432, frames=144, source_step="unknown",
+                    source_channels=("verified", "partial_zero"))
+        ranges = [dict(system=dict(gaps=[0]), microphone={}, frames=48),
+                  dict(system=dict(gaps=[0]), frames=32), dict(system=dict(gaps=[0, 1]), frames=64)]
+        result = compact.loss_phases("system", "node", history, history, [edge, edge], ranges)
+        self.assertEqual(result["channel_edges"], [dict(period="other", prior="verified",
+                                                        returned="partial_zero", missing=80, shared=48)])
 
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")

@@ -1,6 +1,7 @@
 """Match private numbered playback to repeats without exposing source offsets."""
 from collections import Counter
 
+from numbered_channels import classify
 from numbered_coverage import coverage, expand
 from numbered_return_report import signal
 from numbered_returns import PACKET, parse_labels
@@ -69,11 +70,15 @@ def attach(text, sizes, track):
                                absent=repeat["absent_from_accepted"])
     # The profiler can still use the original events if a later bracket fails.
     steps = source_steps(data, track)
+    bad = {row["packet"]: classify(row) for row in data["channels"]}
     for edge in track.get("gaps", []):
-        edge["source_step"] = steps[edge["packet_index"]]
+        p = edge["packet_index"]
+        edge["source_step"] = steps[p]
+        if steps[p] == "unknown":
+            edge["source_channels"] = (bad.get(p-1, "verified"), bad.get(p, "verified"))
     for packet, result in pending.items():
         events[packet]["source"] = result
     return dict(verified=data["verified"], packets=data["packets"], orders=dict(by_order),
-                runs=len(data["runs"]),
+                runs=len(data["runs"]), unverified=dict(Counter(bad.values())),
                 unknown=history["unknown_packets"], distinct_rejected=history["distinct_rejected"],
                 absent=history["rejected_absent_from_accepted"])
