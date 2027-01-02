@@ -1,7 +1,7 @@
-name: Check intact deliveries on both sides of loaded capture gaps
+name: Verify observed xrun charges and worker delays on intact input intervals
 on:
   push:
-    branches: [probe/intact-xruns-1013-20270102]
+    branches: [probe/check-intact-1014-20270102]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -64,8 +64,9 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for n in 128 128 128; do
-                opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
+              for fps in 30 25 30; do
+                n=128
+                opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames $n --numbered-returns --paired-workers $opt || failed=1
               done
               exit "$failed"
@@ -93,25 +94,15 @@ jobs:
               try:
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
                   assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
-                  assert r["extra_encoder_fps"]==30 and r["priority"]["cpu_ns"]>0
+                  assert r["extra_encoder_fps"]==(30,25,30)[num-1] and r["priority"]["cpu_ns"]>0
                   seen=r["pre_gain_labels"]
                   assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==len(r["rejections"]["system"]["rows"])
                   direct=seen["adjacent"]
                   assert sum(direct["coverage"].values())==direct["distinct"]
-                  from collections import Counter
-                  counts=Counter()
-                  for item in r["one_packet"]:
-                      if not item["matched"]:
-                          counts["unmatched"]+=1
-                          continue
-                      def pair(d):
-                          return (d["system"],d["microphone"])
-                      controls=item["intact"]
-                      if item["following"] is not None and "first" in controls["after"]:
-                          assert controls["after"]["first"]==item["following"]
-                      counts[(pair(item["xruns"]),pair(item["returning"]),*(tuple([v["state"],pair(v["first"]),pair(v["second"])]) if "first" in v else v["state"] for v in controls.values()))]+=1
-                  print("::notice::controls",num,n,direct,dict(counts))
+                  from fixture_intact_report import summarize
+                  checks=summarize(r)
+                  print("::notice::controls",num,r["extra_encoder_fps"],direct,json.dumps(checks,separators=(",",":")))
                   data=audit(r)
                   for name in ("system","microphone"):
                       result=data[name]
