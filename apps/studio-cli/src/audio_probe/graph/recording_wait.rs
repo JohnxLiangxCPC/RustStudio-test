@@ -958,20 +958,32 @@ pub(in crate::audio_probe) fn recording_waits(
                     .trace()
                     .filter(|(_, omitted)| *omitted == 0)?
                     .0;
-                source.dispatch.graph.rejections.mix_overlap(
+                let (positions, lost) = source.dispatch.graph.rejections.mix_overlap(
                     report.levels.origin?,
                     report.expected,
                     source.rejected,
                     source.rejected_frames,
                     missing,
                     losses,
-                )
+                )?;
+                Some((positions, lost, losses))
             };
-            if let Some((positions, lost)) = overlap() {
+            if let Some((positions, lost, losses)) = overlap() {
                 writeln!(
                     out,
                     "{name} rejected packets covered {positions} distinct frame positions within the recording. Of these, {lost} were missing from this input in the mix."
                 )?;
+                let graph = &source.dispatch.graph;
+                if let Some(origin) = report.levels.origin {
+                    graph.rejections.write_repeat_mix(
+                        out,
+                        name,
+                        graph.trace.as_deref().unwrap_or_default(),
+                        source.dispatch.rejected_repeat_after_gap,
+                        origin..origin + report.expected,
+                        losses,
+                    )?;
+                }
             } else {
                 writeln!(
                     out,

@@ -1,6 +1,22 @@
 //! Retain failed input clock pushes in delivery order, even at repeated starts.
 use super::{Boundary, EmptySpan, GapReasons, MAX_GAPS};
 use std::io::{self, Write};
+use std::ops::Range;
+
+fn coverage(span: Range<u64>, recording: &Range<u64>, losses: &[Range<u64>]) -> (u64, u64) {
+    let start = span.start.max(recording.start);
+    let end = span.end.min(recording.end);
+    if start >= end {
+        return (0, 0);
+    }
+    let first = losses.partition_point(|loss| loss.end <= start);
+    let missing = losses[first..]
+        .iter()
+        .take_while(|loss| loss.start < end)
+        .map(|loss| end.min(loss.end) - start.max(loss.start))
+        .sum();
+    (end - start, missing)
+}
 
 struct Rejection {
     packet: u64,
@@ -93,17 +109,67 @@ impl Trace {
             if start >= stop {
                 continue;
             }
-            positions += stop - start;
-            let first = losses.partition_point(|loss| loss.end <= start);
-            for loss in &losses[first..] {
-                if loss.start >= stop {
-                    break;
-                }
-                overlap += stop.min(loss.end) - start.max(loss.start);
-            }
+            let (inside, lost) = coverage(start..stop, &(origin..end), losses);
+            positions += inside;
+            overlap += lost;
             cursor = stop;
         }
         (raw == raw_frames).then_some((positions, overlap))
+    }
+
+    // Called only after mix_overlap has verified the entire loss map. Match
+    // the three adjacent pushes, not just a timestamp that can recur later.
+    pub(super) fn write_repeat_mix(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        gaps: &[super::Interval],
+        repeats: u64,
+        recording: Range<u64>,
+        losses: &[Range<u64>],
+    ) -> io::Result<()> {
+        if repeats == 0 {
+            return Ok(());
+        }
+        let mut pairs = Vec::new();
+        for gap in gaps {
+            let Some([prior, returned]) = gap.late else {
+                continue;
+            };
+            let (Some(next), Some(following)) = (&gap.successor, gap.following_late) else {
+                continue;
+            };
+            if !prior.accepted
+                || !returned.accepted
+                || following.accepted
+                || gap.missing != gap.prior_frames
+                || next.frames != gap.missing
+            {
+                continue;
+            }
+            let Some(row) = self.rows.iter().find(|row| {
+                row.packet.checked_sub(1) == Some(gap.packet)
+                    && row.frames == gap.missing
+                    && !row.reasons.marked()
+                    && gap.first_missing.checked_add(gap.missing) == Some(row.first)
+                    && row.prior == Some((row.first, gap.after))
+            }) else {
+                continue;
+            };
+            let before = coverage(gap.first_missing..row.first, &recording, losses);
+            let repeated = coverage(row.first..row.first + row.frames, &recording, losses);
+            pairs.push((row.packet, before, repeated));
+        }
+        if pairs.len() as u64 != repeats {
+            return writeln!(out, "{name} repeat coverage unavailable (incomplete trace).");
+        }
+        for (packet, (before, lost), (repeated, missing)) in pairs {
+            writeln!(
+                out,
+                "{name} repeat coverage at packet {packet}: preceding gap {lost} of {before} frames missing, repeated position {missing} of {repeated} frames missing."
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn write(&self, out: &mut impl Write, name: &str, origin: u64) -> io::Result<()> {
@@ -293,6 +359,52 @@ mod tests {
             out,
             b"Microphone rejected packets covered 128 distinct frame positions within the recording. Of these, 0 were missing from this input in the mix.\n"
         );
+    }
+
+    #[test]
+    fn repeat_mix_clips_gap_and_return_separately_and_requires_complete_pairs() {
+        use super::super::super::EndpointStats;
+        use studio_core::audio::ClockedInput;
+
+        let mut endpoint = EndpointStats::default();
+        endpoint.dispatch.graph.enable_trace();
+        let mut input = ClockedInput::default();
+        for start in [0, 256, 256, 256, 384] {
+            let edge = Stats::test_boundary(clock(start), start, 128);
+            endpoint.dispatch.graph.observe_boundary(edge);
+            endpoint.observe(&mut input, start, &[[0.5; 2]; 128], false);
+        }
+        assert_eq!(endpoint.rejected, 2);
+        assert_eq!(endpoint.dispatch.rejected_repeat_after_gap, 1);
+        let graph = &endpoint.dispatch.graph;
+        let trace = &graph.rejections;
+        let gaps = graph.trace.as_deref().unwrap();
+        let losses = [200..260, 299..300];
+        assert_eq!(
+            trace.mix_overlap(200, 100, 2, 256, 61, &losses),
+            Some((44, 5))
+        );
+        let mut out = Vec::new();
+        trace
+            .write_repeat_mix(&mut out, "System audio", gaps, 1, 200..300, &losses)
+            .unwrap();
+        assert_eq!(
+            out,
+            b"System audio repeat coverage at packet 2: preceding gap 56 of 56 frames missing, repeated position 5 of 44 frames missing.\n"
+        );
+        out.clear();
+        trace
+            .write_repeat_mix(&mut out, "Microphone", &[], 1, 200..300, &losses)
+            .unwrap();
+        assert_eq!(
+            out,
+            b"Microphone repeat coverage unavailable (incomplete trace).\n"
+        );
+        out.clear();
+        trace
+            .write_repeat_mix(&mut out, "Microphone", gaps, 0, 200..300, &losses)
+            .unwrap();
+        assert!(out.is_empty());
     }
 
     #[test]
