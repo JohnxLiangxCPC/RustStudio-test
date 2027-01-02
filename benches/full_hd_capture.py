@@ -286,9 +286,13 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
           trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False, numbered_returns=False,
-          rejoin_check=None):
+          rejoin_check=None, compact_gap_tail=False):
     from cut_pressure import Load
     from native_priority import recorder_error
+    if compact_gap_tail:
+        if packet_clocks_only or capture_slice is not None or player_frames not in (128, 256, 512):
+            raise ValueError("compact gaps need one explicit player and a separate recorder-only trial")
+        packet_clocks_only = True
     if packet_clocks_only:
         if no_gap_trace or capture_slice not in (None, "inherited", "native"):
             raise ValueError("packet clocks require gap tracing and a stable slice from startup")
@@ -490,6 +494,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             client = logging_env(client, 3)
         from full_hd_lock import locked_client, verify_locks
         capture = locked_client(root, client) if lock_period else client
+        if compact_gap_tail:
+            capture = dict(capture, RUSTSTUDIO_PRIVATE_TONES="1", RUSTSTUDIO_PRIVATE_GAP_TAIL="1")
         if numbered_returns:
             capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="blocks" if labelled_switch or period_control else "1")
         scenario = "trace-edits" if aac_edits else "trace-segments"
@@ -711,7 +717,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["slice_cycles_only"] = True
             report["capture_schedule"] = capture_schedule(*points)
         if no_profiler:
-            finish_ordinary(report, folder, points, packet_text=text if packet_clocks_only else None)
+            finish_ordinary(report, folder, points, packet_text=text if packet_clocks_only else None,
+                            compact=compact_gap_tail)
             return
         profiler.send_signal(signal.SIGINT)
         if profiler.wait(timeout=5):
@@ -776,11 +783,15 @@ def check_packet_recording(report, text):
     check_rejected_mix(report, text, packets)
 
 
-def finish_ordinary(report, folder, points, *, packet_text=None):
+def finish_ordinary(report, folder, points, *, packet_text=None, compact=False):
     """Keep independent file and scheduler checks even when a trace is truncated."""
     report["profiler"] = False
     try:
-        if packet_text is not None:
+        if compact:
+            from compact_gaps import summarize
+            report["stage"] = "compact gaps"
+            report["compact_gaps"] = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
+        elif packet_text is not None:
             report["stage"] = "packet clocks"
             check_packet_recording(report, packet_text)
     finally:
@@ -792,7 +803,7 @@ def finish_ordinary(report, folder, points, *, packet_text=None):
         report["stage"] = "capture counters"
         report["capture_schedule"] = capture_schedule(*points)
         report["stage"] = stage
-    report["stage"] = "complete"
+    report["stage"] = "compact coverage" if compact else "complete"
 
 
 def clock_context(records, lower, upper, error):
@@ -1194,6 +1205,8 @@ if __name__ == "__main__":
                         help="start only the extra test encoder with SCHED_BATCH and nice 0")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
+    parser.add_argument("--compact-gap-tail", action="store_true",
+                        help="check private gap positions and wait classes without detailed packet clocks")
     parser.add_argument("--packet-clocks-only", action="store_true",
                         help="check shared packet times without pw-profiler, optionally with inherited or native slice")
     parser.add_argument("--no-profiler", action="store_true",
@@ -1273,7 +1286,7 @@ if __name__ == "__main__":
               paired_workers=args.paired_workers,
               paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler,
               packet_clocks_only=args.packet_clocks_only, numbered_returns=args.numbered_returns,
-              rejoin_check=args.rejoin_check)
+              rejoin_check=args.rejoin_check, compact_gap_tail=args.compact_gap_tail)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

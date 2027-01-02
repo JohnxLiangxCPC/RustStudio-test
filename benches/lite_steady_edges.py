@@ -169,8 +169,8 @@ def _unpaired(row, reason, ticks, node, by_frame, before, after, server_window):
         row["skip_bounds"] = bounds["skipped"]
 
 
-def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_window=None):
-    """Match compact overflow edges only for the opt-in private tone analysis."""
+def compact_edges(text, name, source, rows, omitted):
+    """Parse ordered private edges independently of profiler availability."""
     if not any(tag in text for tag in ("Private gap tail ", "Private edge ", "Private direct ")):
         return None
     headers = [line for line in text.splitlines() if line.startswith(f"Private gap tail {name}")]
@@ -189,27 +189,16 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_w
         if not m:
             raise ValueError("invalid private edge")
         seq, packet, start, width, before, after = map(int, m.groups()[:6])
-        if (seq != index or not last < packet < source["packets"]
+        if (max(before, after, abs(start)) >= 2**64 or seq != index or not last < packet < source["packets"]
                 or packet+source["gaps"]-index-1 >= source["packets"]
                 or not 96 < width <= source["widest"]):
             raise ValueError("invalid private gap order or width")
         last = packet
-        edge = dict(start=start, frames=width, wait_class=m[7])
+        edge = dict(packet_index=packet, before=before, after=after, start=start, frames=width, wait_class=m[7])
         if m[8] is not None:
             edge["event_class"] = m[8]
         if m[9] is not None:
             edge["peer_class"] = m[9]
-        match = scope(ticks, by_frame, before, after)
-        if isinstance(match, str):
-            _unpaired(edge, match, ticks, node, by_frame, before, after, server_window)
-        else:
-            a, b = match
-            left, right, following = (ticks[i]["inputs"][node] for i in (a, b, b+1))
-            if not left <= right <= following:
-                raise ValueError("decreasing private xrun counter")
-            edge.update(scope="matched", xruns=right-left, next_xruns=following-right)
-            if server_window is not None:
-                edge["ticks"] = [a, b]
         edges.append(edge)
     tracked = rows + edges
     previous = -1
@@ -225,6 +214,28 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_w
             raise ValueError("inconsistent private direct phase")
         row["direct_phase"] = match[2]
     return dict(rows=edges, omitted=remaining)
+
+
+def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_window=None):
+    """Match compact overflow edges only for the opt-in private tone analysis."""
+    tail = compact_edges(text, name, source, rows, omitted)
+    if tail is None:
+        return None
+    for edge in tail["rows"]:
+        edge.pop("packet_index")
+        before, after = edge.pop("before"), edge.pop("after")
+        match = scope(ticks, by_frame, before, after)
+        if isinstance(match, str):
+            _unpaired(edge, match, ticks, node, by_frame, before, after, server_window)
+        else:
+            a, b = match
+            left, right, following = (ticks[i]["inputs"][node] for i in (a, b, b+1))
+            if not left <= right <= following:
+                raise ValueError("decreasing private xrun counter")
+            edge.update(scope="matched", xruns=right-left, next_xruns=following-right)
+            if server_window is not None:
+                edge["ticks"] = [a, b]
+    return tail
 
 
 def track_returns(inputs, text, clocks, records, *, load_bounds=None, server_window=None):
