@@ -296,6 +296,45 @@ impl Comparison {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(crate) fn latency_tip(&self, take: &crate::Recorder) -> Option<String> {
+        take.saved_files()?;
+        let (previous, current) = self.pair()?;
+        if current.request <= previous.request
+            || current.request != take.audio_latency() as u32
+            || previous.mode != current.mode
+            || current.mode != take.mode()
+            || previous.short_audio_slice != current.short_audio_slice
+            || current.short_audio_slice != take.short_audio_slice
+            || previous.steady_requested != current.steady_requested
+            || current.steady_requested != take.hold_period
+        {
+            return None;
+        }
+        // Only compare an input with saved gaps in both takes. The other
+        // input may have changed its packet length independently.
+        let affected = |i: usize| {
+            let (lo, hi) = current.packets[i]?;
+            (previous.holes[i] > 0
+                && current.holes[i] > 0
+                && (1..u64::from(previous.request)).contains(&lo)
+                && lo == hi
+                && previous.packets[i] == Some((lo, hi)))
+            .then_some(lo)
+        };
+        let detail = match (affected(0), affected(1)) {
+            (Some(a), Some(b)) if a == b => format!("both inputs stayed at {a} frames"),
+            (Some(a), Some(b)) => format!("system audio stayed at {a} frames and the mic at {b}"),
+            (Some(a), None) => format!("system audio stayed at {a} frames"),
+            (None, Some(b)) => format!("the mic stayed at {b} frames"),
+            _ => return None,
+        };
+        Some(format!(
+            "Input latency request rose from {} to {} frames, but {detail} per packet. Both saves had gaps. Try a larger playback buffer before previewing again.",
+            previous.request, current.request
+        ))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(crate) fn short_slice_tip(&self, take: &crate::Recorder) -> Option<String> {
         take.saved_files()?;
         let (previous, current) = self.pair()?;
@@ -1093,6 +1132,64 @@ mod tests {
         ] {
             assert!(packet_change(a, other).is_none());
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn latency_tip_requires_persistent_gaps_on_the_same_fixed_input() {
+        use studio_platform::linux::audio::AudioLatency::Frames1024;
+
+        let mut app = crate::Desktop::new(false);
+        let recorder = &mut app.recorder;
+        recorder.audio_latency = Frames1024;
+        super::super::tests::finish_take(recorder, 1);
+        let mut a = take(48_000, [128, 256], 0);
+        a.mode = recorder.mode();
+        a.packets = [Some((128, 128)), Some((256, 256))];
+        let b = Saved { request: 1024, ..a };
+        let mut pair = Comparison::default();
+        pair.push(Some(a));
+        pair.push(Some(b));
+        let note = pair.latency_tip(recorder).unwrap();
+        assert!(note.contains("960 to 1024"));
+        assert!(note.contains("system audio stayed at 128 frames and the mic at 256"));
+        let mut other = b;
+        other.packets[0] = Some((128, 256));
+        pair.current = Some(other);
+        assert!(pair.latency_tip(recorder).unwrap().contains("the mic stayed"));
+        other.holes[1] = 0;
+        pair.current = Some(other);
+        assert!(pair.latency_tip(recorder).is_none());
+        let mut variants = [a; 7];
+        variants[0].holes = [0, 0];
+        variants[1].packets = [None; 2];
+        variants[2].packets = [Some((512, 512)); 2];
+        variants[3].short_audio_slice = true;
+        variants[4].steady_requested = true;
+        variants[5].request = 1024;
+        variants[6].request = 2048;
+        pair.current = Some(b);
+        for previous in variants {
+            pair.previous = Some(previous);
+            assert!(pair.latency_tip(recorder).is_none());
+        }
+        pair.previous = Some(a);
+        recorder.gap_comparison = pair;
+        let ctx = egui::Context::default();
+        let visible = |app: &mut crate::Desktop| {
+            let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == note))
+        };
+        assert!(visible(&mut app));
+        app.confirm = true;
+        assert!(!visible(&mut app));
+        app.confirm = false;
+        app.recorder.hold_period = true;
+        assert!(!visible(&mut app));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
