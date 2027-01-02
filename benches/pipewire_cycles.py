@@ -385,7 +385,8 @@ def dispatch_with_bounds(detail, name):
     return scheduler_delta(match[4], name, prior, returned, dispatched), (prior, returned, dispatched)
 
 
-def scheduler_delta(line, name, prior_producer, next_return, next_dispatch):
+def scheduler_reading(line, name):
+    """Parse relative counters without inferring any unobserved dispatch bounds."""
     if line == "unavailable":
         return None
     match = re.fullmatch(
@@ -396,10 +397,17 @@ def scheduler_delta(line, name, prior_producer, next_return, next_dispatch):
     elapsed, runtime, wait, timeslices = map(int, match.groups())
     # Shared batches have one reading. Accounting can lag the wall clock,
     # so never estimate sleeping time by subtracting the two counters.
-    if (not 0 < elapsed <= next_dispatch or elapsed < next_return - prior_producer
-            or next_dispatch == prior_producer or max(elapsed, runtime, wait, timeslices) >= 2**64):
+    if not elapsed or max(elapsed, runtime, wait, timeslices) >= 2**64:
         raise ValueError(f"inconsistent {name} dispatch timing")
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, runnable_wait_ns=wait, timeslices=timeslices)
+
+
+def scheduler_delta(line, name, prior_producer, next_return, next_dispatch):
+    value = scheduler_reading(line, name)
+    if value is not None and (not next_return - prior_producer <= value["elapsed_ns"] <= next_dispatch
+                              or next_dispatch == prior_producer):
+        raise ValueError(f"inconsistent {name} dispatch timing")
+    return value
 
 
 def gap_successors(output, name, report, trace, buffers):

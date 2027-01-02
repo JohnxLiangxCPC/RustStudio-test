@@ -81,6 +81,31 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
         with self.assertRaisesRegex(ValueError, "packet order"):
             read(text.split("system rejected repeated starts")[0])
 
+    def test_rejection_dispatch_independently_matches_post_gap_measurement(self):
+        text = """system rejection dispatch: packet 2, elapsed 70 ns, CPU 0 ns, runnable wait 0 ns, timeslices 0
+system rejection dispatch: packet 3, unavailable
+system rejection dispatch: packet 8, elapsed 3000000 ns, CPU 2 ns, runnable wait 2666667 ns, timeslices 1
+system post-gap packet: 0 packet 1 clock accepted, successor clock rejected, prior producer 5 ns, next return 70 ns, next dispatch 78 ns, elapsed 70 ns, CPU 0 ns, runnable wait 0 ns, timeslices 0"""
+        inventory = ({2: (), 3: (), 8: ()}, dict(omitted=0))
+        edges = [dict(packet_index=1), dict(packet_index=7)]
+        events = {2: dict(gap=0), 8: dict(gap=1)}
+
+        def read(value):
+            return compact.rejection_dispatch(value, "system", inventory, edges, 1, events,
+                                              dict(min_frames=128, max_frames=128))
+
+        self.assertEqual(read(text), dict(reached=1, below=1, unavailable=1, omitted=0, variable=0))
+        self.assertEqual(events[2]["dispatch"], dict(wait="below", elapsed_ns=70, wait_ns=0))
+        self.assertEqual(events[8]["dispatch"]["wait"], "reached")
+        for old, new in (("packet 2,", "packet 3,"), ("elapsed 70", "elapsed 71"),
+                         ("packet 3, unavailable", "packet 3, missing"), ("clock rejected", "clock accepted"),
+                         ("next dispatch 78", "next dispatch 69"), ("2666667", str(2**64)),
+                         ("elapsed 3000000", "elapsed 0"), ("packet 8,", "packet 7,")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read(text.replace(old, new, 1))
+        with self.assertRaises(ValueError):
+            read(text.split("\nsystem rejection dispatch: packet 8")[0])
+
     def test_distinct_rejected_positions_are_not_per_pair_totals(self):
         rows = [dict(start=x, frames=128) for x in (-64, 0, 0, 64)]
         misses = [dict(start=40, end=140), dict(start=181, end=200)]

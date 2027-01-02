@@ -5,6 +5,7 @@ from clock_rejections import rejected, repeat_count
 from fixture_admission import _repeat_line, packet_union, verify_mix
 from lite_mixer_onsets import mix_origin
 from lite_steady_edges import compact_edges
+from pipewire_cycles import dispatch_scheduler, scheduler_reading
 from recording_xruns import gap_edges, gap_history, mixer_report
 from recording_xrun_windows import raw_wait_coverage
 
@@ -124,6 +125,48 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     return result, events
 
 
+def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
+    """Join scheduler deltas by rejection number, including repeats after the gap trace fills."""
+    rows, info = inventory
+    prefix = name+" rejection dispatch: "
+    lines = [s for s in text.splitlines() if s.startswith(prefix)]
+    if len(lines) != len(rows):
+        raise ValueError("incomplete rejection dispatch inventory")
+    totals = dict(reached=0, below=0, unavailable=0, variable=0, omitted=info["omitted"])
+    post = [s for s in text.splitlines() if s.startswith(name+" post-gap packet: ")]
+    for packet, line in zip(rows, lines, strict=True):
+        start = f"{prefix}packet {packet}, "
+        if not line.startswith(start):
+            raise ValueError("rejection dispatch order mismatch")
+        timing = scheduler_reading(line[len(start):], name)
+        if timing is None:
+            bucket = "unavailable"
+        elif not packet:
+            raise ValueError("first rejection has no previous delivery")
+        elif sizes["min_frames"] != sizes["max_frames"]:
+            bucket = "variable"
+        else:
+            wait = timing["runnable_wait_ns"]
+            bucket = "reached" if wait*48000 >= sizes["min_frames"]*10**9 else "below"
+        totals[bucket] += 1
+        if not events or packet not in events:
+            continue
+        event = events[packet]
+        index = event["gap"]
+        if edges[index]["packet_index"]+1 != packet:
+            raise ValueError("rejection dispatch follows another return")
+        if index < detailed:
+            marker = (f"{name} post-gap packet: {index} packet {packet-1} clock accepted, "
+                      "successor clock rejected, ")
+            if (len(post) != detailed or not post[index].startswith(marker)
+                    or dispatch_scheduler(post[index][len(marker):], name) != timing):
+                raise ValueError("rejection dispatch differs from detailed successor")
+        event["dispatch"] = dict(wait=bucket,
+                                 elapsed_ns=timing["elapsed_ns"] if timing else None,
+                                 wait_ns=timing["runnable_wait_ns"] if timing else None)
+    return totals
+
+
 def summarize(text, sizes, capture, frames):
     """Return public counters followed by the private profiler inputs."""
     mix_origin(text, INPUTS)
@@ -146,6 +189,8 @@ def summarize(text, sizes, capture, frames):
         stats["mix"] = partition(mix["ranges"], name, edges, stats["detailed"])
         stats["repeats"], tracks[name]["events"] = repeats(
             text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames, inventory)
+        stats["rejection_dispatch"] = rejection_dispatch(
+            text, name, inventory, edges, stats["detailed"], tracks[name]["events"], sizes[name])
         if sum(stats["mix"].values()) != capture[name]:
             raise ValueError("inconsistent compact mixer loss")
     unions = verify_mix(text, traces, tracks, coverage=packet_union)
