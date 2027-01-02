@@ -832,7 +832,8 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
     if decoded is not None:
         from compact_audio import compare
         report["stage"] = "compact audio"
-        report["compact_audio"] = compare(packet_text, tracks, report["files"], SECONDS*RATE, decoded)
+        report["compact_audio"] = compare(packet_text, tracks, report["files"], SECONDS*RATE, decoded,
+                                          zero_windows=report["compact_xruns"]["system"]["zero_windows"])
     report["stage"] = "compact coverage" if compact else "complete"
 
 
