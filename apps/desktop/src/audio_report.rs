@@ -1281,10 +1281,10 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
             }
             let zeros = graph.empty_zero_returns;
             let frames = graph.empty_zero_return_frames;
-            if (1..=graph.empty_marked).contains(&zeros)
+            let valid_zeros = (1..=graph.empty_marked).contains(&zeros)
                 && graph.empty_marked <= timing.gaps.saturating_sub(graph.unmarked)
-                && frames >= u128::from(zeros)
-            {
+                && frames >= u128::from(zeros);
+            if valid_zeros {
                 write!(
                     report,
                     "  ·  First packet entirely zero after {zeros} of {} EMPTY-marked gaps ({frames} raw frames before clock acceptance, separate from missing frames)",
@@ -1302,6 +1302,23 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                 && u128::from(runs) * u128::from(longest) >= u128::from(timing.gaps)
             {
                 write!(report, "  ·  Gap runs {runs}, longest {longest} in a row").unwrap();
+            }
+            if valid_zeros && let Some(read) = graph.first_empty_zero_read {
+                let total = [read.zero, read.signal, read.missing, read.unchecked]
+                    .into_iter()
+                    .map(u128::from)
+                    .sum::<u128>();
+                if total > 0
+                    && total + u128::from(zeros - 1) <= frames
+                    && (zeros > 1 || total == frames)
+                {
+                    write!(
+                        report,
+                        "\nFirst all-zero return positions  ·  {name}  ·  Before gain {} zero, {} with signal, {} missing, {} unchecked",
+                        read.zero, read.signal, read.missing, read.unchecked
+                    )
+                    .unwrap();
+                }
             }
             let count = graph.unmarked;
             let total = graph.unmarked_gap_frames;
@@ -1732,6 +1749,12 @@ mod tests {
                         empty_marked: marked,
                         empty_zero_returns: zeros,
                         empty_zero_return_frames: frames,
+                        first_empty_zero_read: Some(studio_recorder::ZeroReturnRead {
+                            zero: 80,
+                            signal: 16,
+                            missing: 8,
+                            unchecked: 24,
+                        }),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -1746,6 +1769,11 @@ mod tests {
         assert!(text.contains("Microphone"));
         assert!(text.contains("First packet entirely zero after 1 of 2 EMPTY-marked gaps"));
         assert!(text.contains("128 raw frames before clock acceptance, separate from missing frames"));
+        assert!(text.contains(
+            "First all-zero return positions  ·  Microphone  ·  Before gain 80 zero, 16 with signal, 8 missing, 24 unchecked"
+        ));
+        assert!(!report(2, 1, 127).contains("return positions"));
+        assert!(!report(2, 2, 128).contains("return positions"));
         for (marked, zeros, frames) in [(2, 0, 0), (3, 1, 128), (1, 2, 256), (2, 2, 1)] {
             assert!(!report(marked, zeros, frames).contains("entirely zero"));
         }

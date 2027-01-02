@@ -163,6 +163,17 @@ impl GapPackets {
     }
 }
 
+/// First pre-gain read at each position of the first all-zero return
+/// after a PipeWire EMPTY-marked gap. Clock correction may replace the
+/// input at these positions. Late or unread positions stay unchecked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ZeroReturnRead {
+    pub zero: u64,
+    pub signal: u64,
+    pub missing: u64,
+    pub unchecked: u64,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GraphGaps {
     /// Lengths of the first and last raw PipeWire packets, before clock correction.
@@ -188,6 +199,7 @@ pub struct GraphGaps {
     pub empty_zero_returns: u64,
     /// Sum of those delivered packet lengths, excluding the gap itself.
     pub empty_zero_return_frames: u128,
+    pub first_empty_zero_read: Option<ZeroReturnRead>,
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.
     /// A pause need not account for the entire gap or survive mixing.
     pub pause_gap_frames: u128,

@@ -2099,7 +2099,9 @@ impl Inputs {
             read.observe(&self.buffers, first);
         }
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-        if self.stats[0].dispatch.graph.tracing() {
+        if self.stats[0].dispatch.graph.tracing()
+            || self.stats.iter().any(|s| s.dispatch.graph.pending_zero_read())
+        {
             return self
                 .levels
                 .sum_observed(&mut self.buffers, first, |i, pcm, coverage| {
@@ -3392,6 +3394,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
             empty_marked: 0,
             empty_zero_returns: 0,
             empty_zero_return_frames: 0,
+            first_empty_zero_read: None,
             pause_gap_frames: 0,
             pause_empty_marked: 0,
             pause_empty_positioned: 0,

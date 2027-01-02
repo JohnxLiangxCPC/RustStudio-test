@@ -84,7 +84,7 @@ pub use control::LinuxAudio;
 pub use control::{
     Control, DequeueTiming, DropoutWindow, EncoderBacklog, GraphGaps, InputActivity,
     InputDiagnostics, InputGapPublication, InputPacketSizes, InputTiming, PictureUse, PreviewImage, PreviewPause,
-    PreviewRead, RecordingEncoder,
+    PreviewRead, RecordingEncoder, ZeroReturnRead,
 };
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub use linux_av::{probe as probe_av, probe_mode as probe_av_mode};

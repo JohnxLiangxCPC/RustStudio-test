@@ -582,6 +582,41 @@ struct ControlPair {
     after: u64,
 }
 
+struct FirstZero {
+    next: u64,
+    end: u64,
+    read: crate::ZeroReturnRead,
+}
+
+impl FirstZero {
+    fn observe(
+        &mut self,
+        first: u64,
+        pcm: &studio_core::audio::MixBlock,
+        coverage: &studio_core::audio::BlockCoverage,
+    ) {
+        // Playout advances monotonically. Never backfill an earlier read
+        // or charge a repeated block twice after a retry.
+        let start = first.max(self.next);
+        let end = self.end.min(first.saturating_add(pcm.len() as u64));
+        self.next = self.next.max(end);
+        if start >= end {
+            return;
+        }
+        let span = (start - first) as usize..(end - first) as usize;
+        let missing = coverage
+            .missing_offsets()
+            .filter(|n| span.contains(n))
+            .count() as u64;
+        let signal = pcm[span].iter().filter(|p| **p != [0.0; 2]).count() as u64;
+        // ClockedInput zero-fills holes. Only count received zeros here.
+        self.read.zero += end - start - signal - missing;
+        self.read.signal += signal;
+        self.read.missing += missing;
+        self.read.unchecked -= end - start;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Stats {
     controls: Vec<ControlPair>,
@@ -621,6 +656,7 @@ pub(super) struct Stats {
     empty_marked: u64,
     empty_zero_returns: u64,
     empty_zero_return_frames: u128,
+    first_zero: Option<FirstZero>,
     pause_gap_frames: u128,
     pause_empty_marked: u64,
     pause_empty_positioned: u128,
@@ -745,6 +781,7 @@ impl Stats {
             empty_marked: self.empty_marked,
             empty_zero_returns: self.empty_zero_returns,
             empty_zero_return_frames: self.empty_zero_return_frames,
+            first_empty_zero_read: self.first_zero.as_ref().map(|v| v.read),
             pause_gap_frames: self.pause_gap_frames,
             pause_empty_marked: self.pause_empty_marked,
             pause_empty_positioned: self.pause_empty_positioned,
@@ -1008,12 +1045,19 @@ impl Stats {
         }
     }
 
+    pub(super) fn pending_zero_read(&self) -> bool {
+        self.first_zero.as_ref().is_some_and(|v| v.next < v.end)
+    }
+
     pub(super) fn observe_zero_read(
         &mut self,
         first: u64,
         pcm: &studio_core::audio::MixBlock,
         coverage: &studio_core::audio::BlockCoverage,
     ) {
+        if let Some(window) = &mut self.first_zero {
+            window.observe(first, pcm, coverage);
+        }
         if self.trace.is_none() {
             return;
         }
@@ -1124,6 +1168,7 @@ impl Stats {
     fn observe_samples(&mut self, current: Boundary, samples: &[studio_media::Stereo]) {
         self.trace_zeros(&current, samples);
         let before = self.empty_marked;
+        let first = current.first;
         self.observe_boundary(current);
         // Inspect only the first delivery after a marked forward gap.
         // An EMPTY flag describes a skipped chunk, never this packet.
@@ -1133,6 +1178,14 @@ impl Stats {
         {
             self.empty_zero_returns += 1;
             self.empty_zero_return_frames += samples.len() as u128;
+            self.first_zero.get_or_insert_with(|| FirstZero {
+                next: first,
+                end: first.saturating_add(samples.len() as u64),
+                read: crate::ZeroReturnRead {
+                    unchecked: samples.len() as u64,
+                    ..Default::default()
+                },
+            });
         }
     }
 
@@ -1904,6 +1957,14 @@ impl Stats {
                 "{name} all-zero returns: {} of {} EMPTY-marked gaps, {} raw frames before clock acceptance",
                 self.empty_zero_returns, self.empty_marked, self.empty_zero_return_frames
             )?;
+            if let Some(window) = &self.first_zero {
+                let read = window.read;
+                writeln!(
+                    out,
+                    "{name} first zero return positions: before gain {} zero, {} with signal, {} missing, {} unchecked",
+                    read.zero, read.signal, read.missing, read.unchecked
+                )?;
+            }
         }
         if self.unmarked > 0 {
             writeln!(
@@ -2949,6 +3010,49 @@ mod tests {
                 "Shared mix gap: 1 starts 100 for 860 frames"
             )
         );
+    }
+
+    #[test]
+    fn first_zero_return_counts_only_observed_positions_once() {
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            stats.observe(time(0, 0), 0, 128);
+            assert!(stats.snapshot().first_empty_zero_read.is_none());
+            for first in [416, 800] {
+                let mut edge = Stats::test_boundary(time(first, first * 2), first, 128);
+                edge.native.reasons = GapReasons::EMPTY_SIZED;
+                stats.observe_samples(edge, &[[0.0; 2]; 128]);
+            }
+            assert!(stats.pending_zero_read());
+            let mut input = ClockedInput::default();
+            input.push(416, &[[0.0; 2]; 64], false).unwrap();
+            input.push(480, &[[1.0, 0.0]; 32], false).unwrap();
+            let mut pcm = [[0.0; 2]; 480];
+            let coverage = input.read_coverage(0, &mut pcm);
+            stats.observe_zero_read(0, &pcm, &coverage);
+            stats.observe_zero_read(0, &pcm, &coverage);
+            assert_eq!(stats.snapshot().first_empty_zero_read.unwrap().unchecked, 64);
+            let coverage = input.read_coverage(480, &mut pcm);
+            stats.observe_zero_read(480, &pcm, &coverage);
+            assert!(!stats.pending_zero_read());
+            assert_eq!(
+                stats.snapshot().first_empty_zero_read.unwrap(),
+                crate::ZeroReturnRead {
+                    zero: 64,
+                    signal: 32,
+                    missing: 32,
+                    unchecked: 0,
+                }
+            );
+            let mut report = Vec::new();
+            stats.write_report(&mut report, "system", 2, 0).unwrap();
+            assert!(String::from_utf8(report).unwrap().contains(
+                "system first zero return positions: before gain 64 zero, 32 with signal, 32 missing, 0 unchecked"
+            ));
+        }
     }
 
     #[test]
