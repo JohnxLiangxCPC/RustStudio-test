@@ -38,6 +38,43 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(line)
 
+    def test_negotiated_packets_check_each_overlap_and_count_a_shared_position_once(self):
+        from fixture_admission import packet_coverage, verify_mix
+        take = workload(30)
+        traces = take["rejections"]
+        rows = traces["microphone"]["rows"] = [
+            dict(start=1050, frames=512, mix_overlap=78),
+            dict(start=950, frames=256, mix_overlap=128),
+            dict(start=950, frames=256, mix_overlap=128),
+            dict(start=-1022, frames=1024, mix_overlap=0),
+            dict(start=2879999, frames=512, mix_overlap=0),
+            dict(start=-1024, frames=256, mix_overlap=0),
+        ]
+        line = ("Microphone rejected packets covered 615 distinct frame positions within the recording. "
+                "Of these, 128 were missing from this input in the mix.")
+
+        def check(text):
+            return verify_mix(text, traces, take["cycles"], coverage=packet_coverage)
+
+        self.assertEqual(check(line), dict(microphone=dict(positions=615, missing=128)))
+        for bad in ("", line.replace("128", "334"), line.replace("Microphone", "System audio")):
+            with self.assertRaises(ValueError):
+                check(bad)
+        rows[0]["mix_overlap"] = 0
+        with self.assertRaisesRegex(ValueError, "mix returns"):
+            check(line)
+        traces["microphone"]["omitted"] = 1
+        self.assertEqual(check("Microphone rejected packet overlap unavailable (incomplete trace)."), {})
+
+    def test_negotiated_packets_match_the_fixed_period_oracle(self):
+        from fixture_admission import distinct, packet_coverage
+        misses = [dict(start=0, end=40), dict(start=60, end=128)]
+        rows = [dict(start=-20, frames=128, mix_overlap=88), dict(start=30, frames=256, mix_overlap=78)]
+        self.assertEqual(packet_coverage(rows, misses), distinct(rows, misses))
+        for invalid in ([dict(rows[0], frames=0)], [dict(rows[0], start=True)], rows*33):
+            with self.assertRaises(ValueError):
+                packet_coverage(invalid, misses)
+
     def test_wide_repeat_coverage_requires_fixed_width_on_both_inputs(self):
         from fixture_admission import verify_repeat_mix
         t = refused()

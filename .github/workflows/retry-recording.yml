@@ -1,7 +1,7 @@
-name: Check reverse order encoder loads and native rejections in packet-only recordings
+name: Check both rejection unions at three requested periods during loaded capture
 on:
   push:
-    branches: [probe/reverse-encoder-threads-1043-20270102]
+    branches: [probe/verify-rejection-overlap-1044-20270102]
 permissions:
   contents: read
 env:
@@ -41,31 +41,27 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Shift three stamps per route in this disposable test build only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("apps/studio-cli/src/audio_probe.rs")
+          s = p.read_text()
+          marker = "            // Only the first packet per input may start a new sequence."
+          assert s.count(marker) == 1
+          s = s.replace(marker, """            let mut packet = packet;
+                      if matches!((i, self.stats[i].stamps.packets), (0, 1000 | 3000 | 5000) | (1, 1500 | 3500 | 4500)) {
+                          packet.first_sample += packet.samples.len() as u64;
+                      }
+          """ + marker)
+          p.write_text(s)
+          PY
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Vary only the external x264 encoder thread count on this runner
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("benches/cut_pressure.py")
-          s=p.read_text()
-          src='"-threads", "2"'
-          assert s.count(src)==1
-          s=s.replace(src,'"-threads", os.environ["ENCODER_THREADS"]')
-          marker="self.initial = group_sample(self.tasks, self.handles)"
-          assert s.count(marker)==1
-          s=s.replace(marker,'''args = (self.tasks.parent / "cmdline").read_bytes().split(b"\\0")
-                  assert args.count(b"-threads")==1
-                  self.target = int(args[args.index(b"-threads")+1])
-                  assert self.target in (1, 2)
-                  '''+marker)
-          s=s.replace("self.priority = dict(encoder_nice=", "self.priority = dict(requested_threads=self.target, encoder_nice=")
-          p.write_text(s)
-          PY
       - name: Check private capture and every MP4
         id: capture
         shell: bash
@@ -83,17 +79,13 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for threads in 1 2 2 1; do
-                export ENCODER_THREADS=$threads
-                setting=128-30
-                fps=${setting#*-}
-                n=${setting%-*}
-                opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
+              for n in 128 256 512; do
+                opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -106,7 +98,7 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          assert len(rows)==4
+          assert len(rows)==3
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               counts=r.get("worker_iterations",{})
@@ -123,18 +115,14 @@ jobs:
                   gaps=r["packets"][route]["gaps"]
                   seen=[g["dispatch"].get("iteration") for g in gaps]
                   assert all(not x or x["request_ms"]==10 for x in seen)
-              from collections import Counter
-              from fixture_admission import distinct
-              def review(k):
-                  trace=r["rejections"][k]
+              assert not r.get("rejection_error")
+              n=(128,256,512)[num-1]
+              print("::notice::unions",n,r["rejected_mix"],r["capture_schedule"])
+              for route,forced in (("system",{1001,3001,5001}),("microphone",{1501,3501,4501})):
+                  trace=r["rejections"][route]
+                  points=[(x["packet"],x["frames"],x.get("start_step"),x["mix_overlap"]) for x in trace["rows"]]
+                  print("::notice::checks",n,route,points[:10])
                   assert not trace["omitted"]
-                  track=r["packets"][k]
-                  gaps=Counter((g["frames"],g["empty"]) for g in track["gaps"])
-                  hits=distinct(trace["rows"],track["mix_returns"])
-                  for item in trace["rows"]:
-                      assert item["mix_overlap"]==distinct([item],track["mix_returns"])["missing"]
-                  return [dict(gaps),hits,sum(x["start_step"]==0 for x in trace["rows"])]
-              p=r["priority"]
-              assert p["requested_threads"]==(1,2,2,1)[num-1]
-              print("::notice::cost",num,[p[k] for k in ("requested_threads","threads","active","frames","cpu_ns","wait_ns","inner_ns")],r["capture_schedule"],[len(r["rejections"][k]["rows"]) for k in ("system","microphone")],r["double_clocks"],[review(k) for k in ("system","microphone")])
+                  assert forced<={p for p,length,step,overlap in points if step==0 and length==n}
+                  assert r["rejected_mix"][route]["positions"]>=3*n
           PY

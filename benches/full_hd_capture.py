@@ -697,6 +697,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
                 report["packets"] = packets
                 report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
+                from fixture_admission import packet_coverage, verify_mix
+                report["rejected_mix"] = verify_mix(text, report["rejections"], packets, coverage=packet_coverage)
             finish_ordinary(report, folder, points)
             return
         profiler.send_signal(signal.SIGINT)

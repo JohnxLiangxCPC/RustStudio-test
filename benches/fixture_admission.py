@@ -54,7 +54,28 @@ def distinct(rows, misses, *, window=(0, RATE*60)):
     return dict(positions=len(positions), missing=lost)
 
 
-def verify_mix(text, traces, tracks):
+def packet_coverage(rows, misses):
+    """Check individual overlaps and their union for any negotiated packet size."""
+    limit = RATE*60
+    if len(rows) > 64:
+        raise ValueError("too many retained rejections")
+    # Bound storage by the recording duration, even for packets outside the mix.
+    covered = bytearray(limit)
+    for row in rows:
+        start, size = row["start"], row["frames"]
+        if type(start) is not int or type(size) is not int or size <= 0:
+            raise ValueError("invalid rejected packet range")
+        left, right = max(0, start), min(limit, start+size)
+        overlap = sum(max(0, min(right, m["end"])-max(left, m["start"])) for m in misses)
+        if row["mix_overlap"] != overlap:
+            raise ValueError("rejected packet disagrees with mix returns")
+        if left < right:
+            covered[left:right] = b"\x01"*(right-left)
+    missing = sum(covered.count(1, m["start"], m["end"]) for m in misses)
+    return dict(positions=covered.count(1), missing=missing)
+
+
+def verify_mix(text, traces, tracks, *, coverage=distinct):
     """Independently reconstruct the CLI's union from the two raw packet inventories."""
     result = {}
     for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
@@ -65,7 +86,7 @@ def verify_mix(text, traces, tracks):
         if trace["omitted"]:
             expected = [f"{prefix} overlap unavailable (incomplete trace)."]
         elif trace["rows"]:
-            counts = result[name] = distinct(trace["rows"], tracks[name]["mix_returns"])
+            counts = result[name] = coverage(trace["rows"], tracks[name]["mix_returns"])
             expected = [f"{prefix}s covered {counts['positions']} distinct frame positions within the recording. "
                         f"Of these, {counts['missing']} were missing from this input in the mix."]
         if lines != expected:
