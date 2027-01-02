@@ -284,9 +284,14 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if no_gap_trace or capture_slice not in (None, "inherited", "native"):
             raise ValueError("packet clocks require gap tracing and a stable slice from startup")
         no_profiler = True
+    # The player is already active when the recorder starts. Locking keeps
+    # that negotiated period, without a second player or an AAC layout change.
+    steady_player = (packet_clocks_only and player_frames in (128, 256, 512)
+                     and capture_slice is None and not (player_first or lock_period))
     if (no_gap_trace or packet_clocks_only) and (
             trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
-            or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
+            or aac_edits or temporary_player is not None or (recorder_lock and not steady_player)
+            or recorder_nice is not None):
         mode = "ordinary recording" if no_gap_trace else "packet clock recording"
         raise ValueError(f"{mode} cannot use tracing scenarios")
     if trace_driver_timers and (not trace_cycles or temporary_player is not None
@@ -307,7 +312,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         schedule = SCHEDULE
     if recorder_lock and lock_period:
         raise ValueError("choose the recorder or the private client rule")
-    if (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
+    if not steady_player and (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
         raise ValueError("period lock or early playback needs a temporary short-period player")
     if paired_delay_us is not None and not paired_workers:
         raise ValueError("sampling delay requires paired workers")
@@ -479,7 +484,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         elif capture_slice == "native":
             scenario = "trace-short-audio-edits" if aac_edits else "trace-short-audio"
         elif recorder_lock:
-            scenario = "trace-lock-edits"
+            scenario = "trace-lock-edits" if aac_edits else "trace-lock"
         priority_args = []
         if recorder_nice is not None:
             scenario = "trace-nice-edits" if aac_edits else "trace-nice"
@@ -512,7 +517,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             objects = json.loads(run(audio, "pw-dump"))
             task = capture_task(objects, graph)
             report["requests"] = capture_requests(objects)
-            if temporary_player is not None or period_control:
+            if temporary_player is not None or period_control or steady_player:
                 report["locks"] = verify_locks(objects, lock_period or recorder_lock)
             if player_frames is not None:
                 report["player_request"] = playback_request(objects, original, player_frames)
@@ -610,10 +615,15 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             if load.encoder.poll() is not None:
                 raise RuntimeError("external encoder stopped before the recorder")
             stop(load.encoder)
-        if lock_period or recorder_lock or player_first:
+        if steady_player or lock_period or recorder_lock or player_first:
             report["stage"] = "release"
             if set(nodes(audio)).intersection(NODES):
                 raise ValueError("capture stream survived recorder exit")
+        if steady_player:
+            remaining = json.loads(run(audio, "pw-dump"))
+            report["released_locks"] = verify_locks(remaining, False)
+            playback_request(remaining, original, player_frames)
+        elif lock_period or recorder_lock or player_first:
             if player_first and extra is not None:
                 leave(extra, player, nodes, audio)
             release_frames = (player_frames or 512) if player_first else temporary_player

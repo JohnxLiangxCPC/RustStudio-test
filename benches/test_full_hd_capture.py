@@ -130,6 +130,22 @@ class MinuteTests(unittest.TestCase):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 hd.trial(None, None, None, None, {}, packet_clocks_only=True, **options)
 
+    def test_packet_clock_lock_keeps_one_explicit_player_and_plain_aac(self):
+        for frames in (128, 256, 512):
+            for locked in (False, True):
+                with self.subTest(frames=frames, locked=locked), patch.object(
+                        hd, "ExitStack", side_effect=RuntimeError("start trial")):
+                    with self.assertRaisesRegex(RuntimeError, "start trial"):
+                        hd.trial(None, None, None, None, {}, packet_clocks_only=True,
+                                 recorder_lock=locked, player_frames=frames)
+        settings = dict(packet_clocks_only=True, recorder_lock=True, player_frames=128)
+        for bad in (dict(player_frames=None), dict(player_frames=64), dict(aac_edits=True),
+                    dict(player_first=True), dict(temporary_player=128), dict(lock_period=True),
+                    dict(capture_slice="native", extra_encoder=True, encoder_nice=0),
+                    dict(packet_clocks_only=False), dict(no_gap_trace=True)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hd.trial(None, None, None, None, {}, **(settings | bad))
+
     def test_packet_clock_slice_is_fixed_from_startup_with_normal_encoder(self):
         settings = dict(packet_clocks_only=True, extra_encoder=True, encoder_nice=0, player_frames=128)
         with self.assertRaisesRegex(ValueError, "stable slice"):
