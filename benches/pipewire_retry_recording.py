@@ -1891,9 +1891,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
             if edited:
                 audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
+            # A timed cut always compares the stable return against both AAC decodes.
+            # Its saved interval is printed by the worker timing check.
+            if row.get("cut_delay_ms") is not None:
+                audio["RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING"] = "1"
             if row.get("return_tones"):
-                audio.update(RUSTSTUDIO_PRIVATE_RETURN_TONES="1", RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING="1",
-                             RUSTSTUDIO_PRIVATE_MIX_RUNS="1")
+                audio.update(RUSTSTUDIO_PRIVATE_RETURN_TONES="1", RUSTSTUDIO_PRIVATE_MIX_RUNS="1")
             if row.get("packet_edges") or row.get("repeat") or row.get("return_tones"):
                 if row.get("packet_edges") and not profile:
                     raise ValueError("missing packet edge profiler")
