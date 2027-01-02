@@ -272,6 +272,15 @@ pub(super) fn check(
             let timing = input.timing.unwrap();
             let sizes = timing.packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
+            let interval = timing.dequeue.and_then(|t| t.first_repeat_timing);
+            let prefix = format!("Return to first rejected repeat  ·  {name}  ·  ");
+            let mut intervals = report.lines().filter_map(|s| s.strip_prefix(&prefix));
+            assert_eq!(intervals.next(), interval.map(|v| v.to_string()).as_deref());
+            assert!(intervals.next().is_none());
+            assert_eq!(
+                interval.is_some(),
+                timing.dequeue.is_some_and(|t| t.rejected_repeat_after_gap > 0)
+            );
             let prefix = format!("First rejected repeat  ·  {name}  ·  ");
             let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
             if let Some(first) = timing.dequeue.and_then(|t| t.first_repeat) {

@@ -1192,7 +1192,11 @@ impl Stats {
         }
     }
 
-    pub(super) fn delivery_clock(&self, dequeued: Instant, delivered: Instant) -> Option<GraphTime> {
+    pub(super) fn delivery_clock(
+        &self,
+        dequeued: Instant,
+        delivered: Instant,
+    ) -> Option<GraphTime> {
         let edge = self.previous?;
         (edge.dequeued == dequeued && edge.delivered == delivered).then_some(edge.graph)
     }

@@ -385,7 +385,8 @@ mod tests {
                 edge.dequeued = base + Duration::from_nanos(20000 * i as u64);
                 edge.requeued = edge.dequeued;
                 edge.dispatch = edge.dequeued;
-                edge.delivered = edge.dequeued + Duration::from_nanos(if i == 1 { 500 } else { 10 });
+                edge.delivered =
+                    edge.dequeued + Duration::from_nanos(if i == 1 { 500 } else { 10 });
                 stats.dispatch.graph.observe_boundary(edge);
                 stats.observe_at(
                     &mut input,

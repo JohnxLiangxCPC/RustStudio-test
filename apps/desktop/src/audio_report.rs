@@ -1765,6 +1765,13 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     )
                     .unwrap();
                 }
+                if let Some(interval) = t.first_repeat_timing {
+                    write!(
+                        report,
+                        "\nReturn to first rejected repeat  ·  {name}  ·  {interval}"
+                    )
+                    .unwrap();
+                }
             }
             write!(
                 report,
@@ -3104,6 +3111,12 @@ mod tests {
                 dequeue: Some(DequeueTiming {
                     packets: 3,
                     rejected_repeat_after_gap: count,
+                    first_repeat_timing: Some(studio_recorder::RepeatTiming {
+                        dequeue: std::time::Duration::from_nanos(20200),
+                        delivery: std::time::Duration::from_nanos(8482),
+                        graph_step: Some(0),
+                        stream_step: None,
+                    }),
                     first_repeat: Some(studio_recorder::RepeatComparison {
                         equal: 32,
                         different: 80,
@@ -3122,6 +3135,11 @@ mod tests {
         assert!(report.contains("Counted separately from missing audio."));
         assert_eq!(report.matches("First rejected repeat").count(), 1);
         assert!(report.contains("First rejected repeat  ·  Microphone"));
+        assert_eq!(report.matches("Return to first rejected repeat").count(), 1);
+        assert!(report.contains(concat!(
+            "Return to first rejected repeat  ·  Microphone  ·  dequeue 20200 ns, ",
+            "mixer delivery 8482 ns, graph clock 0 frames, stream ticks unavailable"
+        )));
         assert!(report.contains("32 identical, 80 different, 16 unavailable stereo frames"));
     }
 
