@@ -1328,7 +1328,8 @@ mod tests {
         recorder.gap_comparison = pair;
         let ctx = egui::Context::default();
         let displayed = |app: &mut crate::Desktop| {
-            let output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            output.textures_delta.clear();
             output
                 .shapes
                 .iter()
