@@ -97,6 +97,42 @@ class CompactXruns(unittest.TestCase):
         history[-1]["sequence"] += 1
         self.assertEqual(read(), ("unknown", "unbounded"))
 
+    def test_same_clock_route_splits_driver_and_peer_at_the_actual_return(self):
+        for i, cycle in enumerate(self.cycles):
+            cycle["inputs"]["mic"] = (7, 7, 8, 11)[i]
+            cycle["driver_xruns"] = (2, 4, 4, 5)[i]
+        route = compact.route_counters(self.cycles, "mic")
+        expected = dict(peer=dict(during=1, following=3), driver=dict(during=2, following=1))
+        self.assertEqual(compact.route_window(route, (0, 2)), expected)
+        edge = dict(self.edges[0], after=288, frames=144)
+        event = dict(gap=0, cycle=432, intact=True, prior=144, repeated=0, dispatch=None,
+                     channels={}, alignment={})
+        zero = dict(empty="sized", count=1, following="rejected", source="unknown")
+        def read():
+            view = compact.compare("system", "node", self.cycles, [edge], 30, [], {11: event},
+                                   {10: zero}, route)
+            repeat, = view["repeat_windows"]
+            accepted, = view["zero_windows"]
+            self.assertEqual(repeat["route"], accepted["route"])
+            return accepted["route"]
+        self.assertEqual(read(), expected)
+        self.cycles[2]["sequence"] += 1
+        self.cycles[3]["sequence"] += 1
+        self.assertIsNone(read())
+
+    def test_absent_driver_counters_never_become_zero_or_hide_resets(self):
+        route = compact.route_counters(self.cycles, "node")
+        self.assertEqual(compact.route_window(route, (0, 2))["driver"], dict(during=None, following=None))
+        self.cycles[0]["driver_xruns"] = 5
+        self.cycles[2]["driver_xruns"] = 6
+        self.cycles[3]["driver_xruns"] = 6
+        route = compact.route_counters(self.cycles, "node")
+        self.assertEqual(compact.route_window(route, (0, 2))["driver"], dict(during=None, following=0))
+        self.assertEqual(compact.route_window(route, (0, 2))["peer"], dict(during=2, following=2))
+        self.cycles[0]["driver_xruns"] = 7
+        with self.assertRaisesRegex(ValueError, "reset"):
+            compact.route_counters(self.cycles, "node")
+
     def test_outer_counts_are_relative_to_each_followers_lifetime(self):
         system, mic = compact.NODES
         graph = {"Dummy-Driver": (5,), system: (6,), mic: (7,)}

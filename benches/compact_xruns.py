@@ -32,7 +32,30 @@ def rejection_tick(match, observed):
     return "earlier" if index < right else "later"
 
 
-def compare(name, node, cycles, edges, packets, ranges, events=None, zero_returns=None):
+def route_counters(cycles, peer):
+    """The peer shares the driver. An optional driver reading can be absent, never inferred."""
+    result = dict(peer=[c["inputs"][peer] for c in cycles], driver=[c.get("driver_xruns") for c in cycles])
+    for values in result.values():
+        known = [v for v in values if v is not None]
+        if any(new < old for old, new in zip(known, known[1:])):
+            raise ValueError("counter reset on shared driver")
+    return result
+
+
+def route_window(route, match):
+    if isinstance(match, str):
+        return None
+    first, last = match
+    # Check every sample, not just the two endpoints. The next transition
+    # can still be intact when an interior driver reading is absent.
+    def delta(values, a, b):
+        return None if None in values[a:b+1] else values[b]-values[a]
+
+    return {key: dict(during=delta(values, first, last), following=delta(values, last, last+1))
+            for key, values in route.items()}
+
+
+def compare(name, node, cycles, edges, packets, ranges, events=None, zero_returns=None, route=None):
     by_frame = defaultdict(list)
     for i, cycle in enumerate(cycles):
         by_frame[ticks(cycle["stamp"])].append(i)
@@ -81,6 +104,8 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
                               wait=wait, wait_ns=edge.get("wait_ns"), scope=row["scope"],
                               during=row.get("xruns"), following=row.get("next_xruns"),
                               change=change, irregularity=clock))
+            if route is not None:
+                zeros[-1]["route"] = route_window(route, match)
         if events and (event := events.get(edge["packet_index"]+1)) is not None:
             if event["gap"] != i:
                 raise ValueError("repeat follows a different delivery")
@@ -89,6 +114,8 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
                               rejection_tick=rejection_tick(match, by_frame.get(event["cycle"])),
                               dispatch=event["dispatch"], channels=event["channels"],
                               alignment=event["alignment"], prior_missing=event["prior"], repeated_missing=event["repeated"]))
+            if route is not None:
+                pairs[-1]["route"] = route_window(route, match)
             if "source" in event:
                 pairs[-1]["source"] = event["source"]
         bucket = windows.setdefault(wait, {})
@@ -129,7 +156,7 @@ def observed_clocks(records, graph):
     # As in period-switch trials, one node can appear before its peer.
     # Never use cycles without that input to establish an xrun count.
     history = verify(records, lower, upper, graph, dict(separate="shared", switch=True),
-                     sequence=True, repeated=True)
+                     sequence=True, repeated=True, driver_counts=True)
     return {name: [c for c in history[name] if node in c["inputs"]]
             for name, node in zip(INPUTS, NODES, strict=True)}
 
@@ -257,7 +284,7 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
     profile = dict(separate="shared")
     records = json.load(raw)
     outer = observed_clocks(records, graph)
-    clocks = verify(records, first[1], last[0], graph, profile, sequence=True, repeated=True)
+    clocks = verify(records, first[1], last[0], graph, profile, sequence=True, repeated=True, driver_counts=True)
     if clocks["system"] != clocks["microphone"]:
         raise ValueError("expected a shared driver")
     result = {}
@@ -267,8 +294,10 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
             raise ValueError("insufficient compact profiler coverage")
         edges = tracks[name]["gaps"]
         wait_classes(text, name, edges, summary[name]["detailed"])
+        peer, = (other for other in NODES if other != node)
+        route = route_counters(clocks[name], peer)
         view = compare(name, node, clocks[name], edges, sizes[name]["packets"], ranges,
-                       tracks[name]["events"], tracks[name].get("zero_returns"))
+                       tracks[name]["events"], tracks[name].get("zero_returns"), route)
         pairs, counts = view["repeat_windows"], summary[name]["repeats"]
         if (pairs is None) != (counts is None) or pairs is not None and (
                 len(pairs) != counts["pairs"]

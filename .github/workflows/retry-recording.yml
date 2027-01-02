@@ -1,7 +1,7 @@
-name: Check zero return timing next to rejected packet starts under encoder load
+name: Check microphone and driver counter deltas at stereo zero and rejected returns
 on:
   push:
-    branches: [probe/zero-windows-1131-20270102]
+    branches: [probe/return-route-1132-20270102]
 permissions:
   contents: read
 env:
@@ -132,8 +132,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=4
-              for take in 128L; do
+              slots=3
+              for take in 128 128L; do
                 n=${take%L}
                 lock=
                 if [ "$take" != "$n" ]; then lock=--recorder-lock; export MARKED_RETURN_TEST=1; fi
@@ -146,7 +146,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(ModuleNotFoundError|ImportError|TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -162,7 +162,7 @@ jobs:
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
-          assert len(rows)==1
+          assert len(rows)==2
           for num,r in enumerate(rows,1):
               obs={"source":r.get("compact_source")}
 
@@ -182,7 +182,7 @@ jobs:
                       assert sum(v[key] for v in phases["progress"])==sum(v[key] for v in phases["endpoint_change"].get("mixed",{}).values())
                       assert all((v["source"] is not None)==(name=="system" and complete) for v in phases["progress"])
                       assert sum(v[key] for row in phases["endpoint_change"].values() for v in row.values())==target
-                  if name=="system":
+                  if name=="system" and num==2:
                       print("::notice::reject",data["repeats"],data["rejection_dispatch"])
                       assert data["repeats"]["rejected"]>=2 and data["repeats"]["pairs"]>=2
                   pairs=view["repeat_windows"]
@@ -204,8 +204,8 @@ jobs:
                   assert sum(data["mix"].values())==r["capture"][name]
               if complete:
                   print("::notice::checked",num,r["checked_returns"],r["first_read"],r["first_checked"])
-                  if num==1: assert r["first_checked"]
-                  if num==1:
+                  if num==2: assert r["first_checked"]
+                  if num==2:
                       assert r["checked_returns"][0]>=1 and r["checked_returns"][1]>=2
                       assert any(z["empty"]=="sized" and z["position"]=="exact" for z in obs["source"]["zero_returns"])
                   source=obs["source"]
@@ -226,10 +226,19 @@ jobs:
                   print("::notice::windows",num,json.dumps([[v[k] for k in keys] for v in windows],separators=(",",":")))
                   print("::notice::xrun",num,[[v["xruns"],len(v["repeat_windows"])] for v in r["compact_xruns"].values()])
                   reject=r["compact_xruns"]["system"]["repeat_windows"]
-                  assert any(v["successor"]=="rejected" and v["packets"]==1 and any(pair["gap"]==v["gap"] and pair["during"]==v["during"] and pair["following"]==v["following"] for pair in reject) for v in windows)
+                  if num==2: assert any(v["successor"]=="rejected" and v["packets"]==1 and any(pair["gap"]==v["gap"] and pair["route"]==v["route"] and pair["during"]==v["during"] and pair["following"]==v["following"] for pair in reject) for v in windows)
+                  for name,view in r["compact_xruns"].items():
+                      for v in view["repeat_windows"]+(view["zero_windows"] or []):
+                          assert (v["route"] is not None)==(v["scope"]=="matched")
+                          if v["route"]:
+                              assert all(d is not None and d>=0 for d in v["route"]["peer"].values())
+                              assert all(d is None or d>=0 for d in v["route"]["driver"].values())
+                  for group,items in (("zero",windows),("reject",reject)):
+                      pairs=[[v["gap"],v["during"],v["following"],*v["route"]["peer"].values(),*v["route"]["driver"].values()] for v in items if v["route"]]
+                      print("::notice::route",num,group,json.dumps(pairs,separators=(",",":")))
                   print("::notice::paired",json.dumps([[p["gap"],p["scope"],p["during"],p["following"],p["dispatch"]["wait_ns"],p["prior_missing"],p["repeated_missing"]] for p in reject],separators=(",",":")))
                   audio=r["compact_audio"]
-                  if num==1:
+                  if num==2:
                       assert audio["sized"]["pre_gain"]["both"]>=128
                       assert any(z["empty"]=="sized" and z["following"]=="rejected" and z["position"]=="exact" for z in zeros)
                   assert sum(g["returns"] for g in audio.values())==sum(e["returns"] for e in zeros)
