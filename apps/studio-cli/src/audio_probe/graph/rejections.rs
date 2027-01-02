@@ -23,14 +23,14 @@ struct Rejection {
     first: u64,
     frames: u64,
     cycle: u64,
-    prior: Option<(u64, u64)>,
+    prior: Option<(u64, u64, u64)>,
     reasons: GapReasons,
     empty: EmptySpan,
 }
 
 #[derive(Default)]
 pub(super) struct Trace {
-    previous: Option<(u64, u64, u64)>,
+    previous: Option<(u64, u64, u64, u64)>,
     rows: Vec<Rejection>,
     omitted: u64,
     omitted_frames: u128,
@@ -46,7 +46,9 @@ impl Trace {
 
     pub(super) fn observe(&mut self, packet: u64, accepted: bool, edge: &Boundary) {
         let cycle = edge.graph.cycle;
-        let previous = self.previous.replace((packet, edge.first, cycle));
+        let previous = self
+            .previous
+            .replace((packet, edge.first, cycle, edge.frames));
         if accepted {
             return;
         }
@@ -55,8 +57,8 @@ impl Trace {
             self.omitted_frames += u128::from(edge.frames);
             return;
         }
-        let prior = previous.and_then(|(number, first, tick)| {
-            (packet.checked_sub(1) == Some(number)).then_some((first, tick))
+        let prior = previous.and_then(|(number, first, tick, frames)| {
+            (packet.checked_sub(1) == Some(number)).then_some((first, tick, frames))
         });
         self.rows.push(Rejection {
             packet,
@@ -136,14 +138,10 @@ impl Trace {
             let Some([prior, returned]) = gap.late else {
                 continue;
             };
-            let (Some(next), Some(following)) = (&gap.successor, gap.following_late) else {
-                continue;
-            };
             if !prior.accepted
                 || !returned.accepted
-                || following.accepted
+                || gap.following_late.is_none_or(|p| p.accepted)
                 || gap.missing != gap.prior_frames
-                || next.frames != gap.missing
             {
                 continue;
             }
@@ -152,7 +150,7 @@ impl Trace {
                     && row.frames == gap.missing
                     && !row.reasons.marked()
                     && gap.first_missing.checked_add(gap.missing) == Some(row.first)
-                    && row.prior == Some((row.first, gap.after))
+                    && row.prior == Some((row.first, gap.after, row.frames))
             }) else {
                 continue;
             };
@@ -189,7 +187,7 @@ impl Trace {
                 row.frames,
                 row.cycle
             )?;
-            if let Some((first, tick)) = row.prior {
+            if let Some((first, tick, _)) = row.prior {
                 write!(
                     out,
                     "start {} cycle {}",

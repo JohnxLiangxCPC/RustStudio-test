@@ -1,7 +1,7 @@
-name: Verify clipped gap and repeated start coverage in both locked workspace profiles
+name: Validate repeated-gap coverage with the traced prior packet length
 on:
   push:
-    branches: [probe/repeat-positions-1005-20270102]
+    branches: [probe/track-return-size-1006-20270102]
 permissions:
   contents: read
 env:
@@ -20,7 +20,7 @@ jobs:
       - name: Check raw and accepted trace reconstruction
         run: |
           cd benches
-          python3 -B -m unittest test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_fixture_gap_audit test_fixture_link_cycles test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/read" | sed 's/^/::notice::/'
       - name: Identify locked workspace
         run: |
