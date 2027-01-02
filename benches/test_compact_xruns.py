@@ -100,10 +100,10 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             sample = dict(from_cycle_ns=[-999, 999], from_reference_ns=bounds) if bounds else None
             return compact.follow_return(history, 0, "node", dict(after=576, callback=sample))
 
-        self.assertEqual(read(), ("triggered", "at_or_after", "finished", "inside"))
-        self.assertEqual(read(bounds=(-1, 0)), ("triggered", "before", "finished", "before"))
+        self.assertEqual(read(), ("triggered", "at_or_after", "finished", "inside", None))
+        self.assertEqual(read(bounds=(-1, 0)), ("triggered", "before", "finished", "before", None))
         self.assertEqual(read(bounds=(0, 2)).signal, "uncertain")
-        self.assertEqual(read(bounds=None), ("triggered", None, "finished", None))
+        self.assertEqual(read(bounds=None), ("triggered", None, "finished", None, None))
         self.assertEqual(read(first=done).next_state, "current_finished")
         self.assertEqual(read(second=pending).next_state, "pending")
         self.assertEqual(read(second=dict(done, signal=stamp+2)).next_state, "changed")
@@ -111,6 +111,28 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(read(second=dict(done, finish=stamp)).next_state, "invalid")
         self.assertEqual(read(seq=6).next_state, "disconnected")
         self.assertEqual(read(flags=2).next_state, "unavailable")
+        self.assertEqual(read(first=dict(done, awake=stamp)).clock_issue, "wake_before_signal")
+        self.assertIsNone(read(second=dict(done, finish=stamp)).clock_issue)
+
+    def test_activation_rejects_only_fields_reported_for_the_observed_state(self):
+        stamp = 2_000_000_000
+        def read(**changes):
+            record = dict(status="finished", signal=stamp, awake=stamp+10, finish=stamp+20)
+            record.update(changes)
+            return compact.inspect_activation(dict(stamp=stamp, flags=0, followers=dict(node=record)), "node")
+
+        for field in ("signal", "awake", "finish"):
+            for value, problem in ((None, "missing"), (0, "missing"), (False, "invalid"),
+                                   (-1, "invalid"), (2**64, "invalid"),
+                                   (stamp+10**9+1, "out_of_window"), (stamp-10**9-1, "out_of_window")):
+                row = read(**{field: value})
+                key = "wake" if field == "awake" else field
+                self.assertEqual(row[3:], (None, None, key+"_"+problem))
+        self.assertEqual(read(finish=stamp+9)[3:], (None, None, "finish_before_wake"))
+        self.assertEqual(read(awake=stamp-1)[3:], (None, None, "wake_before_signal"))
+        self.assertEqual(read(status="triggered", awake=0, finish=0)[3:], (None, None, None))
+        self.assertEqual(read(status="awake", finish=0)[3:], (stamp+10, None, None))
+        self.assertEqual(read(awake=stamp, finish=stamp)[3:], (stamp, stamp, None))
 
     def test_return_wakes_do_not_merge_equal_counter_and_wait_states(self):
         a = dict(before=144, after=432, wait_class="S", xrun_change="rise",

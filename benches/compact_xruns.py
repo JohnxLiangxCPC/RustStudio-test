@@ -347,6 +347,11 @@ def recovery_flag(cycle):
 
 
 def node_observation(cycle, node):
+    return inspect_activation(cycle, node)[:5]
+
+
+def inspect_activation(cycle, node):
+    """Return only ordered timestamps and the first reason for rejecting a reading."""
     from driver_recovery import STATES
 
     row = (cycle.get("driver_observation", {}) if node is None
@@ -357,16 +362,32 @@ def node_observation(cycle, node):
         status = "unknown"
     signal, awake, finish = (row.get(k) for k in ("signal", "awake", "finish"))
 
-    def valid(value):
-        return unsigned_clock(value) and value > 0 and abs(value-cycle["stamp"]) <= 10**9
+    def issue(field, value):
+        if value is None or type(value) is int and value == 0:
+            return field+"_missing"
+        if not unsigned_clock(value):
+            return field+"_invalid"
+        if abs(value-cycle["stamp"]) > 10**9:
+            return field+"_out_of_window"
+        return None
 
-    if status not in ("triggered", "awake", "finished") or not valid(signal):
-        signal = None
     # Pending nodes may still hold a wake or completion from a previous run.
-    if (status not in ("awake", "finished") or signal is None or not valid(awake) or awake < signal
-            or status == "finished" and (not valid(finish) or finish < awake)):
-        awake = None
-    return recovery, status, signal, awake, finish if status == "finished" and awake is not None else None
+    if status not in ("triggered", "awake", "finished"):
+        return recovery, status, None, None, None, None
+    problem = issue("signal", signal)
+    if problem:
+        return recovery, status, None, None, None, problem
+    if status == "triggered":
+        return recovery, status, signal, None, None, None
+    problem = issue("wake", awake)
+    if problem or awake < signal:
+        return recovery, status, signal, None, None, problem or "wake_before_signal"
+    if status == "awake":
+        return recovery, status, signal, awake, None, None
+    problem = issue("finish", finish)
+    if problem or finish < awake:
+        return recovery, status, signal, None, None, problem or "finish_before_wake"
+    return recovery, status, signal, awake, finish, None
 
 
 ReturnWake = namedtuple("ReturnWake", "driver_to_callback follower")
@@ -386,7 +407,7 @@ def follower_phase(low, high, wake, finish):
     return follower
 
 
-WakeFollow = namedtuple("WakeFollow", "status signal next_state phase")
+WakeFollow = namedtuple("WakeFollow", "status signal next_state phase clock_issue")
 
 
 def follow_return(history, index, node, edge):
@@ -394,11 +415,11 @@ def follow_return(history, index, node, edge):
     from pipewire_cycles import cycle_reference_ns
 
     if index is None:
-        return WakeFollow(None, None, "unmatched", None)
+        return WakeFollow(None, None, "unmatched", None, None)
     current = history[index]
-    recovery, status, signal, awake, finish = node_observation(current, node)
+    recovery, status, signal, awake, finish, issue = inspect_activation(current, node)
     if recovery is not False or signal is None:
-        return WakeFollow(status, None, "unavailable", None)
+        return WakeFollow(status, None, "unavailable", None, issue)
     sample = edge.get("callback") or {}
     bounds = sample.get("from_reference_ns", sample.get("from_cycle_ns"))
     relative = None
@@ -408,7 +429,7 @@ def follow_return(history, index, node, edge):
         relative = "before" if high < signal else "at_or_after" if low >= signal else "uncertain"
 
     def result(state, phase=None):
-        return WakeFollow(status, relative, state, phase)
+        return WakeFollow(status, relative, state, phase, issue)
 
     if finish is not None:
         return result("current_finished")
