@@ -6,11 +6,13 @@ from full_hd_empty_schedule import bounds
 from full_hd_repeat_report import audit
 
 
-def source_match(take, track):
+def source_evidence(take, track):
     """Only a complete loss with both neighbouring labels can confirm a raw skip."""
     raw = labels(take)
     edges = [row for row in take["fixture_steps"]["system"]["edges"] if "gap" in row]
-    verified = set()
+    if len(edges) != len(track["gaps"]):
+        raise ValueError("missing source gap")
+    evidence = {}
     for loss, mix in zip(track["mix_returns"], take["source_blocks"]["mix"], strict=True):
         a, b = loss["start"], loss["end"]
         if (mix["start"], mix["end"], mix.get("gap")) != (a, b, loss.get("gap")):
@@ -19,6 +21,7 @@ def source_match(take, track):
         delta = None if None in (before, after) else after-before-1
         if mix["source_skip"] != delta:
             raise ValueError("incorrect mixer source skip")
+        row = evidence[a] = dict(frames=b-a, mix_skip=delta, matched=False)
         if "gap" not in loss:
             continue
         i = loss["gap"]
@@ -34,10 +37,15 @@ def source_match(take, track):
         if (edge["gap"] != i or mix["packet"] != packet or edge["source_skip"] != jump
                 or edge["offset"] != gap["frames"] or (mix["before_delta"], mix["after_delta"]) != (left, right)):
             raise ValueError("raw and mixed source evidence disagree")
-        if (a == gap["start"] and jump == delta == b-a == gap["frames"] and left == right == 0
-                and edge["accepted"] is True and edge["late_frames"] == 0):
-            verified.add(a)
-    return verified
+        row.update(raw_frames=gap["frames"], raw_offset=gap["start"]-a, raw_skip=jump,
+                   before_delta=left, after_delta=right, accepted=edge["accepted"], late_frames=edge["late_frames"])
+        row["matched"] = (a == gap["start"] and jump == delta == b-a == gap["frames"]
+                          and left == right == 0 and edge["accepted"] is True and edge["late_frames"] == 0)
+    return evidence
+
+
+def matches(evidence):
+    return {start for start, row in evidence.items() if row["matched"]}
 
 
 def empty():
@@ -102,8 +110,14 @@ def pause_coverage(take):
     if not checks:
         raise ValueError("no packet anchor for private pause")
     zone = [(0, a, "outside"), (a, b, 0), (b, RATE*60, "outside")]
-    buckets, _ = partition(zone, tracks, source_match(take, tracks["system"]), take["capture"])
-    return dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks)
+    evidence = source_evidence(take, tracks["system"])
+    buckets, _ = partition(zone, tracks, matches(evidence), take["capture"])
+    losses = []
+    for start, row in evidence.items():
+        overlap = min(b, start+row["frames"])-max(a, start)
+        if overlap > 0:
+            losses.append(dict(offset=start-a, overlap=overlap, **row))
+    return dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks, system_losses=losses)
 
 
 def summarize(take):
@@ -115,7 +129,7 @@ def summarize(take):
         raise ValueError("missing mixer anchor")
     zone = regions(data, data["mix_clock"])
     tracks = take["packets"]
-    verified = source_match(take, tracks["system"])
+    verified = matches(source_evidence(take, tracks["system"]))
     buckets, windows = partition(zone, tracks, verified, take["capture"])
     rows = []
     for i, (w, paired) in enumerate(zip(data["repeat_details"], take["paired_workers"]["repeats"], strict=True)):

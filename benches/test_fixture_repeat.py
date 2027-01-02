@@ -70,6 +70,22 @@ class RepeatedMix(unittest.TestCase):
         self.assertEqual(data["during"]["labelled_shared"], 64)
         self.assertEqual(data["remaining"]["shared"], 192)
         self.assertEqual(data["anchors"], 4)
+        row, = data["system_losses"]
+        self.assertEqual(row, dict(offset=-64, overlap=64, frames=128, mix_skip=128, raw_frames=128,
+                                   raw_offset=0, raw_skip=128, before_delta=0, after_delta=0,
+                                   accepted=True, late_frames=0, matched=True))
+        # A continuous source across a missing packet does not confirm a source skip.
+        t["source_blocks"]["runs"][1][2] -= 128
+        t["source_blocks"]["mix"][0].update(after=21*128, source_skip=0)
+        t["fixture_steps"]["system"]["edges"][0]["source_skip"] = 0
+        t["source_blocks"]["mix"][1].update(before=96*128-1, source_skip=256)
+        t["fixture_steps"]["system"]["edges"][1]["source_skip"] = 256
+        row, = pause_coverage(t)["system_losses"]
+        self.assertEqual((row["matched"], row["raw_skip"], row["mix_skip"]), (False, 0, 0))
+        t["source_blocks"]["mix"][0].update(before=None, before_delta=None, source_skip=None)
+        row, = pause_coverage(t)["system_losses"]
+        self.assertIsNone(row["mix_skip"])
+        self.assertEqual(row["raw_skip"], 0)
         t["audio_server_pause"]["packet_offsets"]["microphone"][1][0] += 1
         with self.assertRaisesRegex(ValueError, "packet clock"):
             pause_coverage(t)
