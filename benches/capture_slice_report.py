@@ -304,9 +304,14 @@ START_STAGES = ("before_dispatch", "before_poll", "in_poll", "before_wait", "in_
 
 
 def validate_gap_start(value, delay):
-    if not isinstance(value, dict) or set(value) != {"driver", "input"}:
+    if not isinstance(value, dict) or set(value) not in ({"driver", "input"}, {"driver", "input", "wait_remaining"}):
         raise ValueError("incomplete gap start evidence")
     driver, source = value["driver"], value["input"]
+    if "wait_remaining" in value:
+        remaining = value["wait_remaining"]
+        if (driver == "in_wait" and remaining not in ("below", "reached", "uncertain")
+                or driver != "in_wait" and remaining is not None):
+            raise ValueError("remaining wait disagrees with driver signal")
     if driver == source and driver in ("no_timing", "no_start", "unavailable", "unmatched"):
         if (driver == "unmatched") == (delay == "unmatched"):
             return
@@ -324,6 +329,10 @@ def gap_start_counts(result, row, frames, group):
     for clock in ("driver", "input"):
         states = [row[name]["gap_start"][clock] for name in ("system", "microphone")]
         result[f"{group}_start_{clock}_{states[0]}__{states[1]}"] += frames
+    starts = [row[name]["gap_start"] for name in ("system", "microphone")]
+    if all(s["driver"] == "in_wait" for s in starts):
+        a, b = (s.get("wait_remaining", "legacy") for s in starts)
+        result[f"{group}_remaining_{a}_{b}"] += frames
 
 
 def return_wakes(row, *, with_prior=False, with_next=False, with_start=False):
@@ -453,6 +462,9 @@ def distance_xruns(take, rows):
     with_waits = any("worker_distances" in row for row in take["compact_shared"])
     with_start = any("gap_start" in row[name] for row in take["compact_shared"]
                      for name in ("system", "microphone"))
+    with_remaining = any(isinstance(row[name].get("gap_start"), dict)
+                         and "wait_remaining" in row[name]["gap_start"]
+                         for row in take["compact_shared"] for name in ("system", "microphone"))
     with_next = with_start or any("next_signal" in row[name] for row in take["compact_shared"]
                                   for name in ("system", "microphone"))
     with_prior = with_next or any("prior_activation" in row[name] for row in take["compact_shared"]
@@ -465,6 +477,9 @@ def distance_xruns(take, rows):
         expected[a, b] += frames
         readings = return_wakes(row, with_prior=with_prior, with_next=with_next,
                                 with_start=with_start) if with_wakes else None
+        if with_remaining and any("gap_start" in row[name] and "wait_remaining" not in row[name]["gap_start"]
+                                  for name in ("system", "microphone")):
+            raise ValueError("partial remaining wait evidence")
         if not with_waits:
             continue
         split = row.get("worker_distances")

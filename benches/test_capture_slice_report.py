@@ -394,6 +394,29 @@ class SliceSummary(TestCase):
             self.assertEqual(values[f"no_skip_{a}_{b}_start_driver_in_wait__in_wait"], n)
             self.assertEqual(values[f"no_skip_{a}_{b}_start_input_before_dispatch__same"], n)
         self.assertFalse(any(key.startswith("far_") for key in values))
+        self.assertEqual(values["no_skip_below_below_remaining_legacy_legacy"], 128)
+        for row in rows:
+            row["system"]["gap_start"]["wait_remaining"] = "uncertain"
+            row["microphone"]["gap_start"]["wait_remaining"] = "reached"
+
+        def read():
+            return distance_xruns(take, dict(no_skip=dict(system=0, microphone=0, shared=480)))
+
+        self.assertEqual(read()["no_skip_below_below_remaining_uncertain_reached"], 128)
+        first = rows[0]["system"]["gap_start"]
+        first["driver"] = "before_wait"
+        with self.assertRaises(ValueError):
+            read()
+        first["wait_remaining"] = None
+        self.assertFalse(any(k.startswith("no_skip_below_below_remaining") for k in read()))
+        first["driver"] = "in_wait"
+        for bad in (None, "before", True):
+            first["wait_remaining"] = bad
+            with self.assertRaises(ValueError):
+                read()
+        del first["wait_remaining"]
+        with self.assertRaisesRegex(ValueError, "partial"):
+            read()
 
     def test_pending_signals_group_driver_and_input_separately_and_preserve_denominators(self):
         from capture_slice_report import distance_xruns

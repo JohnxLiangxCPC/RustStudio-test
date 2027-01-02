@@ -186,7 +186,14 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 600040
                              (0, "uncertain"), (2, "before_wait"), (12, "in_wait"),
                              (6000192, "after_wait"), (6000202, "before_input"),
                              (6000302, "in_callback"), (6000402, "after_dequeue")):
-            self.assertEqual(observe(delay), (stage, "in_wait"))
+            self.assertEqual(observe(delay)[:2], (stage, "in_wait"))
+            if stage != "in_wait":
+                self.assertIsNone(observe(delay).wait_remaining)
+        # End of wait is at 6000190..6000192 ns, and 144 frames take 3 ms.
+        self.assertEqual(observe(3000190).wait_remaining, "reached")
+        self.assertEqual(observe(3000191).wait_remaining, "uncertain")
+        self.assertEqual(observe(3000192).wait_remaining, "uncertain")
+        self.assertEqual(observe(3000193).wait_remaining, "below")
         self.assertEqual(observe(2, -2999998).input, "same")
         self.assertEqual(observe(2, -2999999).input, "reversed")
         del edge["return_poll"]["spa_phases"]
@@ -198,6 +205,14 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 600040
         del edge["return_poll"]
         self.assertEqual(observe(100).driver, "no_timing")
         self.assertEqual(compact.gap_start(cycles, None, "node", edge).driver, "unmatched")
+
+    def test_remaining_wait_does_not_round_a_128_frame_packet_to_whole_ns(self):
+        self.assertEqual(compact.wait_remaining(1, 2666666, 128), "below")
+        self.assertEqual(compact.wait_remaining(2666667, 2666667, 128), "reached")
+        self.assertEqual(compact.wait_remaining(2666666, 2666667, 128), "uncertain")
+        for values in ((0, 1, 1), (2, 1, 1), (1, 1, 0), (1, True, 1)):
+            with self.assertRaises(ValueError):
+                compact.wait_remaining(*values)
 
     def test_next_signal_uses_both_clock_bounds_and_separate_driver_and_input_times(self):
         stamp = 6_000_000

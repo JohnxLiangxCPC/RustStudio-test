@@ -532,7 +532,18 @@ def prior_activation(history, index, node, edge):
     return PriorActivation("overlap" if finish > new else "ordered", phase, keep)
 
 
-GapStart = namedtuple("GapStart", "driver input")
+GapStart = namedtuple("GapStart", "driver input wait_remaining", defaults=[None])
+
+
+def wait_remaining(low, high, frames):
+    """Bound the wall time left inside the SPA wait, not the thread's runnable time."""
+    if (any(type(x) is not int for x in (low, high, frames))
+            or not 0 < low <= high or frames <= 0):
+        raise ValueError("invalid remaining wait bounds")
+    threshold = frames*10**9
+    if low*48000 >= threshold:
+        return "reached"
+    return "below" if high*48000 < threshold else "uncertain"
 
 
 def gap_start(history, span, node, edge):
@@ -603,7 +614,15 @@ def gap_start(history, span, node, edge):
         result = stage(offset)
         return result if stage(offset-(high-low)) == result else "uncertain"
 
-    return GapStart(locate(None), locate(node))
+    driver = locate(None)
+    remaining = None
+    if driver == "in_wait":
+        # Both ends of the clock bracket put this signal inside the same
+        # wait. Restore its end time using the local input callback anchor.
+        end = phases["before"]["wall_ns"]+phases["wait"]["wall_ns"]
+        shortest = reference+end-node_observation(current, None)[2]
+        remaining = wait_remaining(shortest, shortest+high-low, sample["prior_frames"])
+    return GapStart(driver, locate(node), remaining)
 
 
 NextSignal = namedtuple("NextSignal", "driver input")
