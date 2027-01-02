@@ -907,6 +907,12 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                         reason="short observation", span_ns=totals["span_ns"])
                 else:
                     report["discontinuity"]["unaligned"] = totals
+                    if report.get("labelled_switch") and pairs is not None:
+                        from fixture_windows import anchor
+                        try:
+                            totals["mix_clock"] = anchor(text, records, points[0][1], points[1][0], totals)
+                        except (ValueError, KeyError):
+                            totals["mix_clock_error"] = "unverified repeated clock boundaries"
                     if pairs is not None:
                         from full_hd_cycles import local_returns
                         try:

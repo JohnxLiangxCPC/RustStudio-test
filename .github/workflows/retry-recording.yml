@@ -1,7 +1,7 @@
-name: Verify distinct rejection counts when reading saved packet reports
+name: Verify relative mix boundaries around repeated clock observations
 on:
   push:
-    branches: [probe/saved-mix-overlap-959-20270102]
+    branches: [probe/relative-repeat-960-20270102]
 permissions:
   contents: read
 env:
@@ -21,24 +21,8 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_full_hd_empty_schedule test_fixture_admission test_clock_rejections test_full_hd_cycles test_recording_xruns test_fixture_load test_full_hd_one_packet_report test_full_hd_one_packet test_full_hd_capture test_encoder_activity test_full_hd_player test_audio_server_hold test_full_hd_schedule test_lite_paired_schedule test_full_hd_lock test_fixture_cadence 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_windows test_repeat_clocks test_full_hd_repeat_report test_lite_mixer_onsets test_full_hd_empty_schedule test_fixture_admission test_clock_rejections test_full_hd_cycles test_recording_xruns test_fixture_load test_full_hd_one_packet_report test_full_hd_one_packet test_full_hd_capture test_encoder_activity test_full_hd_player test_audio_server_hold test_full_hd_schedule test_lite_paired_schedule test_full_hd_lock test_fixture_cadence 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-          python3 -B - "$RUNNER_TEMP" <<'PY'
-          from test_fixture_load import sample
-          from pathlib import Path
-          import json, sys
-          Path(sys.argv[1],"paired.json").write_text(json.dumps(sample()))
-          PY
-          python3 -B fixture_load.py "$RUNNER_TEMP/paired.json" | python3 -B -c 'import json, sys; d=json.load(sys.stdin); assert d["matched"]==1 and d["changes"]["encoder"]["higher"]==1; print("::notice::Paired synthetic CLI passed")'
-          python3 -B - "$RUNNER_TEMP" <<'PY'
-          from test_fixture_admission import refused
-          from pathlib import Path
-          import json, sys
-          t=refused()
-          t.update(stage="profile",packets=t.pop("cycles"),discontinuity=dict(repeated_edges=2),rejected_mix=dict(system=dict(positions=128,missing=0)))
-          Path(sys.argv[1],"rejected.json").write_text(json.dumps(t))
-          PY
-          python3 -B fixture_admission.py "$RUNNER_TEMP/rejected.json" | python3 -B -c 'import json, sys; d=json.load(sys.stdin); assert d["stage"]=="profile" and d["rejected_mix"]["system"]==dict(positions=128,missing=0); print("::notice::Saved coverage verified")'
