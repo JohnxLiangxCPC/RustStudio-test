@@ -270,7 +270,10 @@ impl Trace {
             }
         }
         if pairs.len() as u64 != repeats {
-            return writeln!(out, "{name} repeat coverage unavailable (incomplete trace).");
+            return writeln!(
+                out,
+                "{name} repeat coverage unavailable (incomplete trace)."
+            );
         }
         for (row, (before, lost), (repeated, missing)) in pairs {
             let packet = row.packet;
@@ -510,7 +513,11 @@ mod tests {
     fn mix_overlap_counts_unique_positions_inside_the_recording() {
         let mut trace = Trace::enabled();
         for (i, start) in [38, 12, 22, 12, 52, 0].into_iter().enumerate() {
-            trace.observe(i as u64, false, &Stats::test_boundary(clock(900), start, 12));
+            trace.observe(
+                i as u64,
+                false,
+                &Stats::test_boundary(clock(900), start, 12),
+            );
         }
         // Clipped union [16, 34) and [38, 48). The loss at [34, 38)
         // touches both ranges without covering any rejected positions.
@@ -697,7 +704,10 @@ mod tests {
         trace
             .write_repeat_mix(&mut out, "Mic", dispatch, 0..16768, &losses)
             .unwrap();
-        assert_eq!(out, b"Mic repeat coverage unavailable (incomplete trace).\n");
+        assert_eq!(
+            out,
+            b"Mic repeat coverage unavailable (incomplete trace).\n"
+        );
     }
 
     #[test]
