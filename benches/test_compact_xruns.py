@@ -367,6 +367,38 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(result["channel_edges"], [dict(period="other", prior="verified",
                                                         returned="partial_zero", missing=80, shared=48)])
 
+    def test_mix_positions_split_each_read_and_preserve_shared_groups(self):
+        # The read brackets fall at 48..96 and 192..240 relative frames.
+        points = [(2_000_000, 3_000_000, ()), (5_000_000, 6_000_000, ())]
+        owner = dict(gaps=[])
+        parts = [dict(start=0, frames=36, system=owner),
+                 dict(start=40, frames=210, system=owner, microphone=owner),
+                 dict(start=260, frames=12, system=owner, microphone=owner)]
+        result = compact.mix_positions(parts, 48, points)
+        self.assertEqual(result["system"]["before"], dict(missing=44, shared=8))
+        self.assertEqual(result["microphone"]["before"], dict(missing=8, shared=8))
+        self.assertEqual(result["system"]["worker"], dict(missing=96, shared=96))
+        row, = compact.shared_losses({}, parts)
+        self.assertEqual(row["mix_positions"], dict(before=8, worker=96, after=22, boundary=96))
+        self.assertEqual(row["frames"], 222)
+        del parts[-1]["mix_positions"]
+        with self.assertRaisesRegex(ValueError, "shared position"):
+            compact.shared_losses({}, parts)
+        result = compact.mix_positions(parts, None, points)
+        self.assertEqual(result["system"], dict(unanchored=dict(missing=258, shared=222)))
+        for bad in (parts[::-1], parts+parts, [dict(start=1, frames=0, system=owner)]):
+            with self.assertRaises(ValueError):
+                compact.mix_positions(bad, 48, points)
+        with self.assertRaises(ValueError):
+            compact.mix_positions([], 48, points[::-1])
+
+    def test_mix_positions_round_to_half_open_sample_intervals(self):
+        points = [(1_000_000, 1_000_001), (2_000_000, 2_000_001)]
+        part = dict(start=0, frames=48, microphone=dict(gaps=[]))
+        result = compact.mix_positions([part], 48, points)
+        self.assertEqual(result["microphone"], dict(worker=dict(missing=48, shared=0)))
+        self.assertEqual(result["system"], {})
+
     def test_shared_frames_match_both_waits_without_guessing_ownership(self):
         a = dict(before=144, after=432, wait_class="S", xrun_change="flat")
         b = dict(a, wait_class="L", xrun_change="possible")

@@ -707,6 +707,42 @@ def pair_repeats(result, tracks, ranges):
                                          overlap=max(0, right-left), shared=shared)
 
 
+def mix_positions(ranges, origin, points):
+    """Split missing sample positions at both schedstat read brackets, even for irregular graph steps."""
+    first, last = points
+    times = (*first[:2], *last[:2])
+    if (any(type(t) is not int or t < 0 for t in times)
+            or not times[0] <= times[1] < times[2] <= times[3]):
+        raise ValueError("invalid scheduling read brackets")
+    # The mix is on the same rounded 48 kHz monotonic clock. Never infer
+    # callback times or the location of an unanchored loss from a gap ID.
+    if origin is not None:
+        a, b, c, d = (ticks(t)-origin for t in times)
+    result = {name: {} for name in INPUTS}
+    cursor = 0
+    for part in ranges:
+        start, length = part["start"], part["frames"]
+        if start < cursor or length <= 0 or not any(name in part for name in INPUTS):
+            raise ValueError("invalid missing mix interval")
+        cursor = start+length
+        split = dict(unanchored=length)
+        if origin is not None:
+            before, left, right, after = (max(0, min(length, t-start)) for t in (a, b, c, d))
+            split = dict(before=before, worker=right-left, after=length-after,
+                         boundary=left-before+after-right)
+        part["mix_positions"] = {k: n for k, n in split.items() if n}
+        shared = all(name in part for name in INPUTS)
+        for name in INPUTS:
+            if name not in part:
+                continue
+            for phase, frames in part["mix_positions"].items():
+                row = result[name].setdefault(phase, dict(missing=0, shared=0))
+                row["missing"] += frames
+                if shared:
+                    row["shared"] += frames
+    return result
+
+
 def shared_losses(tracks, ranges):
     """Count common missing positions once, even if the input gaps have different owners."""
     def classify(part, name):
@@ -718,6 +754,7 @@ def shared_losses(tracks, ranges):
         return WAITS[edge["wait_class"]], edge["xrun_change"], ticks
 
     groups = Counter()
+    positions = defaultdict(Counter)
     for part in ranges:
         if not all(name in part for name in INPUTS):
             continue
@@ -741,11 +778,19 @@ def shared_losses(tracks, ranges):
                     followers = tuple((e["follower"], recovery_packets(tracks[name], e))
                                       for name, e in zip(INPUTS, (edge, mic), strict=True))
                 timing = edge["driver_steps"], callbacks, repeated, followers
-        groups[sw, sx, mw, mx, same, source, timing] += part["frames"]
+        key = sw, sx, mw, mx, same, source, timing
+        groups[key] += part["frames"]
+        if "mix_positions" in part:
+            positions[key].update(part["mix_positions"])
     rows = []
-    for (sw, sx, mw, mx, same, source, timing), frames in groups.items():
+    for key, frames in groups.items():
+        sw, sx, mw, mx, same, source, timing = key
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
+        if positions:
+            if sum(positions[key].values()) != frames:
+                raise ValueError("incomplete shared position coverage")
+            row["mix_positions"] = dict(positions[key])
         if source is not None:
             (step, spacing, zeros, skip, low, high), progress = source
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
@@ -764,7 +809,10 @@ def shared_losses(tracks, ranges):
 
 
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
+    from lite_mixer_onsets import mix_origin
+
     first, last = points
+    positions = mix_positions(ranges, mix_origin(text, INPUTS), points)
     profile = dict(separate="shared")
     records = json.load(raw)
     outer = observed_clocks(records, graph)
@@ -795,7 +843,9 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
             raise ValueError("inconsistent ownership in compact profiler windows")
         windows = (view["zero_windows"] or []) + (pairs or [])
         phases = loss_phases(name, node, outer[name], clocks[name], edges, ranges, windows=windows)
-        if (phases["deltas"]["worker"] != info["xruns"]
+        phases["mix_positions"] = positions[name]
+        if (sum(v["missing"] for v in positions[name].values()) != sum(losses.values())
+                or phases["deltas"]["worker"] != info["xruns"]
                 or sum(v["missing"] for phase in phases["loss"].values() for v in phase.values()) != sum(losses.values())):
             raise ValueError("inconsistent full capture accounting")
         result[name] = dict(view, cycles=info["cycles"], frames=info["step_frames"], xruns=info["xruns"],
