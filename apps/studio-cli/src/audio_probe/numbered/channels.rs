@@ -2,7 +2,8 @@
 use super::{OFFSET, RATE, SCALE, sample};
 use std::io::{self, Write};
 
-const LIMIT: usize = 256;
+// Only the isolated numbered source uses this preallocated trace.
+const LIMIT: usize = 512;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Channel {
@@ -187,5 +188,10 @@ mod tests {
             (2 * LIMIT - 1) as u64
         );
         assert_eq!(trace.failures.omitted, 3);
+        let mut out = Vec::new();
+        trace.failures.write(&mut out).unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(report.starts_with("system channel failures: 512 retained, 3 omitted\n"));
+        assert_eq!(report.lines().count(), LIMIT + 1);
     }
 }

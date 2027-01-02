@@ -5,11 +5,13 @@ import re
 from numbered_coverage import expand
 from numbered_returns import FRAMES, PACKET
 
+MAX_CHANNEL_FAILURES = 512
+
 
 def parse_failures(text, data):
     lines = [s for s in text.splitlines() if s.startswith("system channel failure")]
     header = re.fullmatch(r"system channel failures: (\d+) retained, 0 omitted", lines[0] if lines else "")
-    if not header or not int(header[1]) == len(lines)-1 <= 256:
+    if not header or not int(header[1]) == len(lines)-1 <= MAX_CHANNEL_FAILURES:
         raise ValueError("missing or truncated channel failure trace")
     rows = []
     side = r" (\d+) (\d+) (\d+) (\d+|-)"
@@ -73,7 +75,7 @@ def classify(row):
 
 def failures(data, labels):
     rows = data["channels"]
-    if not isinstance(rows, list) or len(rows) > 256:
+    if not isinstance(rows, list) or len(rows) > MAX_CHANNEL_FAILURES:
         raise ValueError("invalid channel list")
     missing = (i for i in range(data["packets"]) if i not in labels)
     for i, row in zip(missing, rows, strict=True):

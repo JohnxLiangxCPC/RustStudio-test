@@ -28,6 +28,25 @@ class ChannelFailures(TestCase):
         self.assertEqual(data["verified"], 2)
         self.assertEqual(data["channels"][1]["right"]["first"], 256)
 
+    def test_bounded_channel_history_matches_every_unverified_packet(self):
+        def read(count):
+            rows = [f"system numbered packets: 1 of {count+1} verified, 0 retained, 0 omitted",
+                    "system label runs: 1 retained, 0 packets omitted", "system label run: 0 0 1",
+                    "system gap trace: 0 intervals, 0 omitted",
+                    f"system channel failures: {count} retained, 0 omitted"]
+            rows.extend(f"system channel failure: {i} 128 0 0 - 128 0 0 - 0 0" for i in range(1, count+1))
+            return parse("\n".join(rows), dict(SIZES, packets=count+1))
+
+        for count in (256, 257, 512):
+            data = read(count)
+            self.assertEqual(summarize(data, set())["trailing"], {"both_zero": count})
+        with self.assertRaisesRegex(ValueError, "truncated channel"):
+            read(513)
+        data["packets"] += 1
+        data["channels"].append(dict(data["channels"][-1], packet=513))
+        with self.assertRaisesRegex(ValueError, "invalid channel list"):
+            summarize(data, set())
+
     def test_expected_classes_preserve_unknowns(self):
         for side, paired, reason in (("128 0 0 -", 0, "left_zero"), ("64 0 0 -", 64, "partial_zero"),
                                      ("0 3 0 -", 125, "invalid"), ("0 0 2 -", 128, "discontinuous")):
