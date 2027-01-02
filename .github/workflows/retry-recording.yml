@@ -1,7 +1,7 @@
-name: Reverse the two poll limits and count timeouts before native returns
+name: Preserve all four poll records within the Actions annotation limit
 on:
   push:
-    branches: [probe/reverse-poll-order-1031-20270102]
+    branches: [probe/summarize-reverse-1032-20270102]
 permissions:
   contents: read
 env:
@@ -147,7 +147,7 @@ jobs:
                   checks=summarize(r)
                   from fixture_callback_report import report
                   result=report(r)
-                  print("::notice::callbacks",num,json.dumps(result,separators=(",",":")))
+                  compact=[result.get("states")]
                   if result["verified"]:
                       assert sum(result["states"].values())==len(r["one_packet"])
                       for key in ("callbacks","empty","final_wait","next_wait","handoff","xruns","queues"):
@@ -174,7 +174,8 @@ jobs:
                           wait=(d.get("poll_ns") or {}).get("wait")
                           excess="unknown" if wait is None else "above" if wait>r["test_limit"][0]*10**6 else "within"
                           events[label+"_"+excess]+=1
-                      print("::notice::events",num,route,dict(events),retained[route][:2])
+                      compact.append(dict(events))
+                  print("::notice::events",num,compact)
                   data=audit(r)
                   for name in ("system","microphone"):
                       result=data[name]
