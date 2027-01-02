@@ -795,6 +795,76 @@ mod tests {
     }
 
     #[test]
+    fn silent_mix_warns_without_changing_volume_or_blocking_f9() {
+        use crate::{Desktop, Key, MINT, draw, egui};
+        use std::time::{Duration, Instant};
+
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        let (release, wait) = std::sync::mpsc::channel();
+        app.recorder.launch("test".into(), [100; 2], move |_| {
+            let _ = wait.recv();
+            Ok(studio_recorder::Outcome::Cancelled)
+        });
+        let signal = app.recorder.control().unwrap().clone();
+        let warning = |app: &mut Desktop, key| {
+            let output = draw(&ctx, app, key, false).0;
+            output.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Both inputs are off.") => {
+                    assert!(item.clip_rect.contains_rect(t.visual_bounding_rect()));
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+        };
+        app.muted = [true; 2];
+        assert!(warning(&mut app, None).is_none());
+        app.texture = Some(ctx.load_texture(
+            "frame",
+            egui::ColorImage::filled([1, 1], MINT),
+            Default::default(),
+        ));
+        app.poll.expect(false, Instant::now() + Duration::from_millis(100));
+        let preview = "Both inputs are off. Recording will start without sound.";
+        for (volume, muted) in [
+            ([85, 95], [true, true]),
+            ([0, 0], [false, false]),
+            ([0, 95], [false, true]),
+            ([85, 0], [true, false]),
+        ] {
+            app.volume = volume;
+            app.muted = muted;
+            assert_eq!(warning(&mut app, None).as_deref(), Some(preview));
+            assert_eq!((app.volume, app.muted), (volume, muted));
+        }
+        app.volume[1] = 1;
+        assert!(warning(&mut app, None).is_none());
+        app.volume[1] = 0;
+        assert!(signal.waiting());
+        warning(&mut app, Some(Key::F9));
+        assert!(!signal.waiting());
+        // F9 releases the preview. The worker normally acknowledges the
+        // start when the first frame arrives. This mock has no frame source.
+        assert_eq!(app.recorder.state(), State::Starting);
+        assert!(warning(&mut app, None).is_none());
+        let token = app.recorder.job.as_ref().unwrap().token;
+        app.recorder.outputs.ready(token);
+        assert_eq!(app.recorder.state(), State::Running);
+        assert_eq!(
+            warning(&mut app, None).as_deref(),
+            Some("Both inputs are off. Recording without sound.")
+        );
+        app.muted[0] = false;
+        assert!(warning(&mut app, None).is_none());
+        app.muted[0] = true;
+        app.recorder.stop();
+        release.send(()).unwrap();
+        assert!(warning(&mut app, None).is_none());
+        finish(&mut app.recorder);
+        assert!(warning(&mut app, None).is_none());
+    }
+
+    #[test]
     fn stop_waits_for_the_worker_and_blocks_duplicate_starts() {
         let mut recorder = Recorder::default();
         let (release, wait) = std::sync::mpsc::channel();

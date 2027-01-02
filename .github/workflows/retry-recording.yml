@@ -1,152 +1,57 @@
-name: Check silence at F9 and decoded signal after restoring both Lite inputs
+name: Check both mutes when the first frame acknowledges the start
 on:
   push:
-    branches: [probe/dual-mute-1122-20270102]
+    branches: [probe/ack-muted-1123-20270102]
 permissions:
   contents: read
 env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  lite:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check raw and accepted trace reconstruction
+        run: |
+          cd benches
+          python3 -B -m unittest test_recording_xrun_windows test_lite_pause_retry test_compact_audio test_compact_source test_lite_gap_markers test_numbered_channels test_lite_compare test_numbered_coverage test_compact_xruns test_compact_gaps test_lite_steady_edges test_probe_relink.PlaybackHintTests test_repeat_clocks test_worker_trace_pair test_fixture_iterations test_full_hd_cycles test_full_hd_capture test_fixture_steps test_fixture_callback_report test_clock_rejections test_fixture_intact test_fixture_intact_report test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/read" | sed 's/^/::notice::/'
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
-          sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
-      - name: Check packet and lock reports
-        shell: bash
-        working-directory: benches
-        run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Start with two disabled gains in the first Lite take
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          path=Path("apps/desktop/src/main.rs")
-          s=path.read_text()
-          def insert(marker, body):
-              global s
-              assert s.count(marker)==1
-              s=s.replace(marker,body+marker)
-          insert("    let mut monitored = None;","""
-              let mut both_disabled=false;
-              let has_notice=|out:&egui::FullOutput, word:&str|out.shapes.iter().any(|item|
-                  matches!(&item.shape,egui::Shape::Text(t)
-                      if t.galley.text().starts_with("Both inputs are off.") && t.galley.text().contains(word)));
-          """)
-          insert("        let key = if monitored.is_none() && ready {","""
-                  if monitored.is_none() && ready {
-                      desktop.muted[0]=true;
-                      desktop.volume[1]=0;
-                      let preview=draw(&ctx,&mut desktop,None,false).0;
-                      assert!(has_notice(&preview,"will start"));
-                      assert!(desktop.recorder.control().unwrap().waiting());
-                      assert_eq!(desktop.gains(),[0,0]);
-                  }
-                  if !both_disabled && desktop.recorder.frames>=3 {
-                      let recording=draw(&ctx,&mut desktop,None,false).0;
-                      assert!(has_notice(&recording,"Recording without sound."));
-                      assert_eq!(desktop.gains(),[0,0]);
-                      desktop.muted[0]=false;
-                      desktop.volume[1]=100;
-                      let restored=draw(&ctx,&mut desktop,None,false).0;
-                      assert!(!has_notice(&restored,"Both inputs"));
-                      assert_eq!(desktop.gains(),[100,100]);
-                      both_disabled=true;
-                  }
-          """)
-          path.write_text(s)
-          PY
-      - name: Build Lite with release optimizations
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- mix_warning:: audio_report::
-
-          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare decoded Lite saves with the measured packet periods
+        timeout-minutes: 6
         shell: bash
         run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_compare import run
-          from recording_content import LEAD_IN,tone_level
-          import pipewire_retry_recording as p
-          read=p.inspect
-          def inspect(*args,**kwargs):
-              def compare(segments,counts,pcm,whole):
-                  # Earliest part is silent through the first three submitted video frames.
-                  peaks=[]
-                  for channel in (0,1):
-                      early=whole[2*(LEAD_IN+480)+channel:2*(LEAD_IN+2400)+channel:2]
-                      later=whole[2*(LEAD_IN+28800)+channel:2*(LEAD_IN+38400)+channel:2]
-                      peaks.append([max(map(abs,early)),tone_level(later,660),tone_level(later,440)])
-                  print("::notice::levels",len(measures),peaks,flush=True)
-                  measures.append(peaks)
-              return read(*args,on_decode=compare,**kwargs)
-          p.inspect=inspect
-          measures=[]
-          for pause in (True,):
-              try:
-                  row=run(Path("/lite"),Path("/portal"),512,hold_second=True,pause_held=pause)
-                  assert row["requests"]==["0","1"]
-                  a,b=row["takes"]
-                  assert not a["steady_requested"] and b["steady_requested"]
-                  assert len(measures)==2
-                  assert all(v[0]<0.001 for v in measures[0])
-                  assert all(v[0]>0.05 for v in measures[1])
-                  assert all(min(v[1:])>0.05 for m in measures for v in m)
-                  for t in (a,b):
-                      d=t["decoded"]
-                      print("::notice::saved",pause,t["steady_requested"],t.get("fixed_short_tip"),t["packets"],d["pictures"],d["segments"],t["holes"],t["rejected_repeats"])
-              except Exception as exc:
-                  for info in traceback.extract_tb(exc.__traceback__)[-6:]:
-                      print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)
-                  if type(exc)==ValueError:
-                      print("::error::"+str(exc)[:150])
-                  raise
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+          sudo timeout 85 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
+          sudo timeout 225 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
+            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
-          fi
+          }
+      - name: Verify the saved report and interactive setting
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- count_empty_zero_returns first_zero_return --test-threads=1
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- mix_warning:: silent_mix_warns record_requires_a_preview audio_report::tests::empty_zero_returns audio_report::tests::gap_runs_only_describe audio_report::steady:: --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+
+      - name: Check the finalized report formatting
+        if: always()
+        run: |
+          rustfmt --edition 2024 --config skip_children=true --check apps/desktop/src/mix_warning.rs | tee "$RUNNER_TEMP/fmt" || {
+            head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          }
