@@ -561,6 +561,20 @@ class InterruptedProfile(unittest.TestCase):
                                 dict(type="driver", id=0)])
                 for name in hd.NODES:
                     records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+            # The playback analysis also uses profiles(), before cycle attribution.
+            report = dict(input_sizes=dict(system=sizes, microphone=sizes), locks=[])
+            with (self.subTest(player=True, stamp=stamp, delta=delta),
+                  patch("full_hd_lock.capture_periods", return_value=(256, 128)),
+                  self.assertRaises(DriverTickBreak)):
+                hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, text, True,
+                          None, temporary_player=128, phase_points=points)
+            self.assertEqual(report["files"], verify.return_value)
+            self.assertEqual(report["stage"], "temporary player")
+            self.assertEqual(report["discontinuity"]["scope"], "input_ticks")
+            self.assertNotIn("cycles", report)
+            self.assertNotIn("temporary", report)
+            self.assertEqual(report["rejections"]["system"]["rows"], [])
+            self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
             for raw in (text, text.replace("worker: 0", "worker: 1"), self.packet_evidence()):
                 report = dict(input_sizes=dict(system=sizes, microphone=sizes))
                 with self.subTest(stamp=stamp, delta=delta), self.assertRaises(DriverTickBreak):

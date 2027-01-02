@@ -46,6 +46,13 @@ class Admission(unittest.TestCase):
         t.update(stage="profile", packets=t.pop("cycles"), discontinuity=dict(repeated_edges=2))
         self.assertEqual(review(t), dict(stage="profile", system=dict(rejected=1, near_gaps=1, rows=[expected]),
                                          microphone=dict(rejected=0, near_gaps=0, rows=[])))
+        for stage in ("temporary player", "cycles"):
+            t["stage"] = stage
+            with self.assertRaises(ValueError):
+                review(t)
+            t["discontinuity"] = dict(scope="input_ticks", tick_step=0)
+            self.assertEqual(review(t)["system"]["rows"], [expected])
+            t["discontinuity"] = {}
         del t["discontinuity"]
         with self.assertRaises(ValueError):
             review(t)

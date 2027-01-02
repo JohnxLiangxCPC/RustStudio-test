@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 from linux_encoder import verify_worker
 from pipewire_retry_recording import (VIDEO, capture_task, inventory, take_report, worker_intervals)
+from recording_xruns import DriverTickBreak
 from recording_content import check_boundaries, check_timeline, check_video, probe, tone_level
 from worker_trace_pair import NODES, PORTS, REMOTE, ProfileBreak, counters, sample, stop, wait_for
 
@@ -668,7 +669,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                    player_frames=player_frames,
                    initial=initial, paired=paired, encoder_rows=activity_rows,
                    driver_log=root / "audio.log" if trace_driver_timers else None)
-        except ProfileBreak:
+        except (ProfileBreak, DriverTickBreak):
             if paired is not None and "packets" in report:
                 from full_hd_schedule import attach
                 try:
@@ -839,19 +840,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder
             report["stage"] = "cycles"
-            from recording_xruns import DriverTickBreak
             lower, upper = points[0][1], points[1][0]
-            try:
-                report["cycles"] = summarize(text, records, worker, lower, upper, SECONDS * RATE,
-                                             graph["Dummy-Driver"][0], pause=pause, signals=signals)
-            except DriverTickBreak as error:
-                # observe() checks only the inner interval in nanoseconds.
-                # profiles() checks all captured input clocks rounded to 48 kHz.
-                report["discontinuity"] = dict(scope="input_ticks", offset_ns=error.before-lower,
-                                               clock_step_ns=error.after-error.before, tick_step=error.tick_step)
-                if text and retain_packets(report, text) is not None:
-                    retain_rejections(report, text, records, points)
-                raise
+            report["cycles"] = summarize(text, records, worker, lower, upper, SECONDS * RATE,
+                                         graph["Dummy-Driver"][0], pause=pause, signals=signals)
             verify_recorder(text, report["cycles"])
             if report.get("slice_cycles_only"):
                 from full_hd_dispatch import verify_packet_clocks
@@ -863,6 +854,14 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                  records, points[0][1], points[1][0])
         if paired is None or not decode_audio_gaps:
             del records
+    except DriverTickBreak as error:
+        # Both temporary playback and cycle analysis check the full input
+        # history at 48 kHz. The inner worker interval alone may have passed.
+        report["discontinuity"] = dict(scope="input_ticks", offset_ns=error.before-points[0][1],
+                                       clock_step_ns=error.after-error.before, tick_step=error.tick_step)
+        if text and retain_packets(report, text) is not None:
+            retain_rejections(report, text, records, points)
+        raise
     except ProfileBreak as error:
         # The input samples delimit the inner interval, independent of
         # whether the graph clock or the profiler sequence went backwards.

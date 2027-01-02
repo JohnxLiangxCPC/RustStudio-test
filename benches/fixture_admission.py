@@ -64,7 +64,8 @@ def review(take):
     stage = take["stage"]
     if stage == "complete" and "discontinuity" not in take:
         tracks = take["cycles"]
-    elif stage == "profile" and "discontinuity" in take:
+    elif (stage == "profile" and "discontinuity" in take
+          or stage in ("temporary player", "cycles") and take.get("discontinuity", {}).get("scope") == "input_ticks"):
         tracks = take["packets"]
     else:
         raise ValueError("missing recorder evidence")
