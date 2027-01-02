@@ -1,7 +1,7 @@
-name: Check compact bounds for charged waits
+name: Verify independent return counter bounds
 on:
   push:
-    branches: [probe/summary-965-20270102]
+    branches: [probe/counter-966-20270102]
 permissions:
   contents: read
 env:

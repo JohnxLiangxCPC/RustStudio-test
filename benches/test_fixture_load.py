@@ -97,6 +97,7 @@ class PhaseControls(unittest.TestCase):
                                                     read=dict(capture=[wait, wait]))
             entry["whole"]["capture"]["wait_ns"] = [0, upper]
             rows.append(dict(charges=wait_charges(entry, workers, [wait, wait])))
+        workers["packets"]["system"][0]["read"]["capture"] = [3000000, 3000000]
         workers["packets"]["microphone"][0] = None
         rows.append(dict(charges=wait_charges(entry, workers, [3000000, 3000000])))
         summary = charge_counts(rows)
