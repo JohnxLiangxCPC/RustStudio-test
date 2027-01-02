@@ -328,11 +328,14 @@ def distance_xruns(take, rows):
 
 def distance_counts(take, positions):
     """Check skip intersections against independent per-input worker losses before pooling."""
-    if "missing_worker" not in positions:
-        return {}
     skips = take.get("compact_skips")
     has_evidence = skips is not None and "xrun_distances" in skips
-    if not has_evidence and any("worker_distances" in row for row in take.get("compact_shared", ())):
+    has_waits = any("worker_distances" in row for row in take.get("compact_shared", ()))
+    if "missing_worker" not in positions:
+        if has_evidence or has_waits:
+            raise ValueError("distance observations require worker positions")
+        return {}
+    if not has_evidence and has_waits:
         raise ValueError("shared distances without endpoint observations")
     if has_evidence and skips.get("distances") is None:
         raise ValueError("distance evidence without observed distances")
@@ -397,7 +400,13 @@ def compact_schedule(take):
         raise ValueError("need uninterrupted numbered compact captures with stable startup slices")
     result = counter_bounds(take["capture_schedule"])
     result.update(compact_positions(take))
-    result.update(distance_counts(take, result))
+    distances = distance_counts(take, result)
+    if "shared_worker" in result:
+        # Older captures may have positions and even counter states, but
+        # cannot contribute waits for a specific distance. Preserve their denominator.
+        classified = sum(v for k, v in distances.items() if k.startswith("shared_wait_"))
+        result["unclassified_shared_wait"] = result["shared_worker"]-classified
+    result.update(distances)
     if sum(g["frames"] for g in take["compact_shared"]) != take["capture"]["both"]:
         raise ValueError("inconsistent shared loss")
     for name in ("system", "microphone"):

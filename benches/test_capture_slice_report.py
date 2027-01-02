@@ -284,6 +284,8 @@ class SliceSummary(TestCase):
                     compact_xruns=dict(system=track(12), microphone=track(11)))
         positions = dict(missing_worker=13, shared_worker=10)
         result = distance_counts(case, positions)
+        with self.assertRaisesRegex(ValueError, "worker positions"):
+            distance_counts(case, {})
         self.assertEqual(result["distance_xrun_far_shared_both_rise"], 2)
         self.assertEqual(result["distance_xrun_far_shared_microphone_rise"], 3)
         self.assertEqual(result["distance_xrun_far_shared_uncertain"], 1)
@@ -372,6 +374,23 @@ class SliceSummary(TestCase):
         modern[0]["compact_shared"][0].update(mix_positions=dict(unanchored=128),
                                               system=dict(xruns="unknown"), microphone=dict(xruns="unknown"))
         self.assertEqual(compare(modern, compact=True)["inherited"]["missing_unanchored"], 128)
+        mixed = deepcopy(modern)
+        first = mixed[0]
+        for view in first["compact_xruns"].values():
+            view["observed"]["mix_positions"] = dict(worker=dict(missing=128, shared=128))
+        group = first["compact_shared"][0]
+        group.update(mix_positions=dict(worker=128), system=dict(xruns="rise", wait="below"),
+                     microphone=dict(xruns="rise", wait="reached"))
+        first["compact_skips"] = dict(windows={}, disconnected=0, outside=0,
+                                      distances=dict(no_skip=dict(system=0, microphone=0, shared=128)),
+                                      xrun_distances=[dict(distance="no_skip", frames=128, system="rise",
+                                                           microphone="rise")])
+        mixed[3] = deepcopy(first)
+        group.update(worker_distances=dict(no_skip=128))
+        pooled = compare(mixed, compact=True)["inherited"]
+        self.assertEqual(pooled["shared_worker"], 256)
+        self.assertEqual(pooled["unclassified_shared_wait"], 128)
+        self.assertEqual(pooled["shared_wait_no_skip_both_rise_below_reached"], 128)
         with self.assertRaisesRegex(ValueError, "mixed versions"):
             compare(modern[:3]+rows[3:], compact=True)
         for path, value in (("stage", "complete"), ("profiler", False), ("compact_source verified", 0),
