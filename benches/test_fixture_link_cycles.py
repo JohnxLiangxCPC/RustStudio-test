@@ -16,6 +16,34 @@ def example(raw=None, text=LOG, graph=GRAPH, window=None):
 
 
 class LinkCycles(TestCase):
+    def test_steady_period_checks_both_inputs_driver_and_followers(self):
+        from fixture_link_cycles import steady
+        text = "".join(f"{n} gap trace: 0 intervals, 0 omitted\n" for n in ("system", "microphone"))
+        for period in (128, 256):
+            raw = records([0, period//128, period//128, 2*period//128])
+            for r in raw:
+                if r["type"] == "clock":
+                    r["duration"] = period
+            sizes = {n: dict(min_frames=period, max_frames=period) for n in ("system", "microphone")}
+
+            def read(graph=GRAPH):
+                return steady(raw, graph, text, sizes, None, 0, 20_000_000, period)
+
+            data = read()
+            self.assertEqual((data["period"], data["samples"], data["repeated"]), (period, 4, 1))
+            self.assertEqual(data["xruns"]["playback"], 1)
+            with self.assertRaisesRegex(ValueError, "graph"):
+                read({**GRAPH, "pw-play": (99, 101)})
+            sizes["microphone"]["min_frames"] = 64
+            with self.assertRaisesRegex(ValueError, "unstable"):
+                read()
+            sizes["microphone"]["min_frames"] = period
+            raw[8]["duration"] = 64
+            with self.assertRaisesRegex(ValueError, "unstable"):
+                read()
+            del raw[7:14]
+            self.assertEqual(read(), dict(status="discontinuous"))
+
     def test_control_and_nonzero_channel(self):
         data = example(text=LOG.replace("channels 3", "channels 1"))
         self.assertEqual(data["span"], [-4720, 9488])

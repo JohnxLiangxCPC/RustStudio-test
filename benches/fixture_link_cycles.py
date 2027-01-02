@@ -50,9 +50,9 @@ def deliveries(text, target, *, window=None, sizes=None):
     return rows
 
 
-def paired_waits(timeline, lower, upper, a, b):
+def paired_waits(timeline, lower, upper, a, b, period=PACKET):
     bounds = interval(timeline, lower, upper, cycle_reference_ns(a), cycle_reference_ns(b),
-                      PACKET, ROUNDING_NS)
+                      period, ROUNDING_NS)
     if not bounds:
         return dict(paired=None)
     return dict(paired=bounds["pair"], wait_bounds_ns={
@@ -60,7 +60,7 @@ def paired_waits(timeline, lower, upper, a, b):
         for key in ("server", "capture")})
 
 
-def gap_windows(text, sizes, samples, timeline, lower, upper):
+def gap_windows(text, sizes, samples, timeline, lower, upper, period=PACKET):
     """Keep every native return in order, even when its endpoints cannot be resolved."""
     from recording_xruns import gap_history
 
@@ -80,8 +80,28 @@ def gap_windows(text, sizes, samples, timeline, lower, upper):
             # A repeated driver tick can have multiple counter values.
             # Do not select one or extrapolate to the next packet.
             rows.append(dict(packet=packet, step=b-a, xruns={k: v[i] for k, v in counts.items()},
-                             **paired_waits(timeline, lower, upper, a, b)))
+                             **paired_waits(timeline, lower, upper, a, b, period)))
     return result
+
+
+def steady(records, graph, text, sizes, timeline, lower, upper, period):
+    """Validate the negotiated clock and both deliveries independently of the player request."""
+    if (type(period) is not int or period not in (128, 256)
+            or any(sizes[n][key] != period for n in TRACKS for key in ("min_frames", "max_frames"))
+            or any(r["duration"] != period for r in records
+                   if r.get("type") == "clock" and lower <= r["nsec"] <= upper)):
+        raise ValueError("unstable numbered playback period")
+    try:
+        samples = _counter_rows(records, lower, upper, allow_equal=True, nodes=ROLES.values())
+    except ProfileBreak:
+        return dict(status="discontinuous")
+    if samples[0][2] != graph["Dummy-Driver"][0] or any(
+            samples[0][3][node][0] != graph[node][0] for node in ROLES.values()):
+        raise ValueError("period measurements use another graph")
+    return dict(status="observed", period=period, samples=len(samples), span_ns=samples[-1][0]-samples[0][0],
+                repeated=sum(ticks(x[0]) == ticks(y[0]) for x, y in zip(samples, samples[1:])),
+                xruns={key: samples[-1][3][name][1]-samples[0][3][name][1] for key, name in ROLES.items()},
+                gap_windows=gap_windows(text, sizes, samples, timeline, lower, upper, period))
 
 
 def capture(records, graph, text, target, timeline, *, window=None, sizes=None):

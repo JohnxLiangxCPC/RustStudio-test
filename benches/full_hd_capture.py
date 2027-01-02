@@ -329,8 +329,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     if rejoin_check is not None and (rejoin_check not in ("connect", "absent") or server_pause_ms is not None
                                      or not (labelled_switch and paired_workers and player_first and recorder_lock)):
         raise ValueError("rejoin comparison needs paired locked 128-frame labelled recording without a pause")
-    if numbered_returns and not (cycle_control or labelled_switch):
-        raise ValueError("numbered returns require the loaded 128-frame control or a 256/128 player switch")
+    period_control = (numbered_returns and paired_workers and decode_audio_gaps and aac_edits
+                      and temporary_player is None and quantum is None and player_frames in (128, 256)
+                      and server_pause_ms is None and player_pause_ms is None and capture_slice is None
+                      and not (reference_pause or trace_encoder or gst_aac))
+    if numbered_returns and not (cycle_control or labelled_switch or period_control):
+        raise ValueError("numbered returns require a supported control or a 256/128 player switch")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
                                       or (capture_slice == "100us" and not cycle_control)
                                       or (capture_slice == "native" and paired_workers
@@ -468,7 +472,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         from full_hd_lock import locked_client, verify_locks
         capture = locked_client(root, client) if lock_period else client
         if numbered_returns:
-            capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="blocks" if labelled_switch else "1")
+            capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="blocks" if labelled_switch or period_control else "1")
         scenario = "trace-edits" if aac_edits else "trace-segments"
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
@@ -508,7 +512,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             objects = json.loads(run(audio, "pw-dump"))
             task = capture_task(objects, graph)
             report["requests"] = capture_requests(objects)
-            if temporary_player is not None:
+            if temporary_player is not None or period_control:
                 report["locks"] = verify_locks(objects, lock_period or recorder_lock)
             if player_frames is not None:
                 report["player_request"] = playback_request(objects, original, player_frames)
@@ -657,6 +661,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["rejoin"] = timing(rejoin_check, stamps, anchor(text, report["input_sizes"]))
         if labelled_switch:
             report["labelled_switch"] = True
+        elif period_control:
+            report["numbered_period"] = player_frames
         elif numbered_returns:
             from numbered_returns import parse
             report["numbered_returns"] = parse(text, report["input_sizes"]["system"])
@@ -844,14 +850,15 @@ def retain_labelled_packets(report, tracks, text):
         steps["returning_packets"] = verify_summary(text, name, deliveries)
         steps["packet_growth"] = verify_growth(text, name, steps["edges"],
                                                transitions(text, name)["events"])
-    if "rejoin" in report:
+    period = report.get("numbered_period", 128)
+    if "rejoin" in report or "numbered_period" in report:
         from fixture_admission import verify_repeat_mix
-        report["repeat_mix"] = verify_repeat_mix(text, report, tracks)
+        report["repeat_mix"] = verify_repeat_mix(text, report, tracks, period=period)
     from fixture_silence import capture as stereo_returns
     report["stereo_returns"] = stereo_returns(text, report, tracks)
-    if "rejoin" in report or "audio_server_pause" in report:
+    if "rejoin" in report or "audio_server_pause" in report or "numbered_period" in report:
         from fixture_read_labels import capture as read_labels
-        report["pre_gain_labels"] = read_labels(text, report)
+        report["pre_gain_labels"] = read_labels(text, report, period=period)
 
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
@@ -866,6 +873,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from node_wakeups import collect
             report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph, with_states=True)
         records = json.load(raw)
+        if "numbered_period" in report:
+            from fixture_link_cycles import steady
+            report["period_workers"] = steady(records, graph, text, report["input_sizes"], paired["timeline"],
+                                               points[0][1], points[1][0], report["numbered_period"])
         if rejoin_target is not None:
             from fixture_link_cycles import capture as link_cycles
             args = records, graph, text, rejoin_target, paired["timeline"]
@@ -1023,7 +1034,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         decoded = array("f") if decode_audio_gaps or check_silence else None
         tracks = report.get("cycles") or report.get("packets")
         try:
-            if (decode_audio_gaps and tracks is not None and report.get("labelled_switch")
+            if (decode_audio_gaps and tracks is not None
+                    and (report.get("labelled_switch") or "numbered_period" in report)
                     and "rejections" in report):
                 report["stage"] = "labelled packets"
                 retain_labelled_packets(report, tracks, text)

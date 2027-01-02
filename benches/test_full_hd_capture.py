@@ -25,6 +25,20 @@ class MinuteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 capture_attempt(invalid)
 
+    def test_numbered_period_control_needs_unforced_paired_capture(self):
+        options = dict(paired_workers=True, numbered_returns=True, trace_cycles=True, aac_edits=True,
+                       decode_audio_gaps=True, extra_encoder=True, encoder_nice=0)
+        with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+            for period in (128, 256):
+                with self.assertRaisesRegex(RuntimeError, "start trial"):
+                    hd.trial(None, None, None, None, {}, player_frames=period, **options)
+                for bad in (dict(paired_workers=False), dict(server_pause_ms=10), dict(trace_encoder=True),
+                            dict(player_pause_ms=5), dict(decode_audio_gaps=False), dict(aac_edits=False)):
+                    with self.assertRaises(ValueError):
+                        hd.trial(None, None, None, None, {}, player_frames=period, **(options | bad))
+                with self.assertRaises(ValueError):
+                    hd.trial(None, None, None, period, {}, player_frames=period, **options)
+
     def test_temporary_request_must_shorten_explicit_playback(self):
         for baseline, middle in ((128, 128), (256, 256), (256, 512), (384, 128)):
             with self.assertRaisesRegex(ValueError, "single temporary player"):
