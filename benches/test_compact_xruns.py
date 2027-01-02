@@ -457,6 +457,27 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "driver counter reset"):
             compact.driver_steps(history, 1, 6)
 
+    def test_wide_step_phases_use_each_endpoint_period_and_ignore_stale_fields(self):
+        system, mic = compact.NODES
+        history = [dict(stamp=9_000_000, duration=144), dict(stamp=18_000_000, duration=288)]
+        history[0].update(driver_observation=dict(status="finished", signal=8_000_000, awake=9_000_000,
+                                                 finish=12_000_000),
+                          followers={system: dict(status="triggered", signal=15_000_000, awake=15_000_001,
+                                                  finish=15_000_002),
+                                     mic: dict(status="finished", signal=9_000_000, awake=8_000_000, finish=9_000_000)})
+        history[1]["followers"] = {system: dict(status="awake", signal=21_000_000, awake=24_000_000,
+                                                finish=24_000_001)}
+        step, = compact.wide_steps(history, 0, 1)
+        row = compact.wide_report(step)
+        self.assertEqual(row["before"]["driver"], dict(status="finished", signal="early", awake="below", finish="one"))
+        self.assertEqual(row["before"]["system"],
+                         dict(status="triggered", signal="multiple", awake=None, finish=None))
+        self.assertIsNone(row["before"]["microphone"]["awake"])
+        self.assertIsNone(row["before"]["microphone"]["finish"])
+        self.assertEqual(row["after"]["system"], dict(status="awake", signal="below", awake="one", finish=None))
+        self.assertEqual(row["after"]["microphone"]["status"], "unknown")
+        self.assertNotIn("9000000", str(row))
+
     def test_wide_steps_keep_order_against_repeats_and_both_workers(self):
         system, mic = compact.NODES
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs={system: 0, mic: 0},
@@ -473,7 +494,8 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         ranges = [dict(system=dict(gaps=[0]), microphone=dict(gaps=[0]), frames=144)]
         row, = compact.shared_losses(tracks, ranges)
         self.assertEqual([r["step"] for r in row["repeated_driver"]], [1, 4])
-        self.assertEqual(row["wide_steps"], [
+        summary = [{k: v for k, v in step.items() if k not in ("before", "after")} for step in row["wide_steps"]]
+        self.assertEqual(summary, [
             dict(step=0, frames=288, duration=144, recovery=(False, False)),
             dict(step=2, frames=432, duration=144, recovery=(True, True))])
         for window in windows:

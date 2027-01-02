@@ -455,7 +455,32 @@ def repeated_driver(history, first, last, *, node=None):
     return tuple(rows)
 
 
-WideStep = namedtuple("WideStep", "step frames duration recovery")
+WideStep = namedtuple("WideStep", "step frames duration recovery before after")
+NodePhase = namedtuple("NodePhase", "status signal awake finish")
+
+
+def node_phase(cycle, node):
+    """Bucket each valid observation relative to this cycle's own scheduled start."""
+    _, status, signal, awake, finish = node_observation(cycle, node)
+
+    def offset(value):
+        if value is None:
+            return None
+        elapsed = value-cycle["stamp"]
+        if elapsed < 0:
+            return "early"
+        periods = elapsed*48000//(cycle["duration"]*10**9)
+        return ("below", "one", "multiple")[min(2, periods)]
+
+    return NodePhase(status, offset(signal), offset(awake), offset(finish))
+
+
+def wide_report(step):
+    result = step._asdict()
+    for key in ("before", "after"):
+        result[key] = {name: phase._asdict() for name, phase in
+                       zip(("driver", *INPUTS), result[key], strict=True)}
+    return result
 
 
 def wide_steps(history, first, last):
@@ -465,7 +490,9 @@ def wide_steps(history, first, last):
         a, b = history[i], history[i+1]
         distance = ticks(b["stamp"])-ticks(a["stamp"])
         if distance > a["duration"]:
-            result.append(WideStep(i-first, distance, a["duration"], (recovery_flag(a), recovery_flag(b))))
+            result.append(WideStep(i-first, distance, a["duration"], (recovery_flag(a), recovery_flag(b)),
+                                   tuple(node_phase(a, node) for node in (None, *NODES)),
+                                   tuple(node_phase(b, node) for node in (None, *NODES))))
     return tuple(result)
 
 
@@ -573,7 +600,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             if "rejection_tick" in row:
                 # None leaves unresolved endpoints distinct from a bounded
                 # interval in which no scheduled timestamp was repeated.
-                row["wide_steps"] = ([r._asdict() for r in edge["wide_steps"]]
+                row["wide_steps"] = ([wide_report(r) for r in edge["wide_steps"]]
                                      if edge["unique_clock"] else None)
                 row["repeated_driver"] = ([r._asdict() for r in edge["repeated_driver"]]
                                           if edge["unique_clock"] else None)
@@ -817,7 +844,7 @@ def shared_losses(tracks, ranges):
                                  absent=None if skip is None else [low, high], driver_progress=progress)
         if timing is not None:
             steps, callbacks, repeated, followers, wide = timing
-            row["wide_steps"] = [step._asdict() for step in wide]
+            row["wide_steps"] = [wide_report(step) for step in wide]
             if repeated:
                 row["repeated_driver"] = [pair._asdict() for pair in repeated]
                 row["followers"] = {name: dict(observations=[follower_report(r) for r in observations],
