@@ -1,7 +1,7 @@
-name: Compare paired waits across isolated playback counter rises
+name: Verify strict comparison at both covered and straddled sampling endpoints
 on:
   push:
-    branches: [probe/playback-waits-987-20270102]
+    branches: [probe/playback-bounds-988-20270102]
 permissions:
   contents: read
 env:

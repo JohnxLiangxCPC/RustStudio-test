@@ -18,7 +18,9 @@ def sample(steps=(0, 1, 2, 3), extra=False):
 
 
 def timeline():
-    return Timeline([(n, n+1, (n, 3000000*int(n >= 4000000), 0), (n, 0, 0))
+    # The first driver stamp is zero. Supply an actual outer reading at
+    # that endpoint, unlike a read that straddles it by one nanosecond.
+    return Timeline([(n, n+int(n > 0), (n, 3000000*int(n >= 4000000), 0), (n, 0, 0))
                      for n in range(0, 9000000, 100000)])
 
 
@@ -48,6 +50,14 @@ class PlaybackWait(TestCase):
         compare(worker, inner, Timeline([(n, n+1, (0, 0, 0), (0, 0, 0)) for n in (0, 8000000)]))
         self.assertEqual(event["wake_change"]["playback"], "unknown")
         self.assertEqual(event["wait_change"]["capture"], "unknown")
+
+    def test_straddling_first_read_does_not_bound_a_control(self):
+        worker, inner = sample()
+        rows = timeline().rows
+        rows[0] = (0, 1, *rows[0][2:])
+        compare(worker, inner, Timeline(rows))
+        event, = worker["playback"]["events"]
+        self.assertEqual(event["wait_change"], dict(server="unknown", capture="unknown"))
 
     def test_shifted_event_or_counter(self):
         for key in ("relative_tick", "index"):
