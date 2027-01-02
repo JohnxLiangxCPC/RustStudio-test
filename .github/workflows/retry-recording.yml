@@ -1,7 +1,7 @@
-name: Verify the original callback clock bracket against unrounded profiler wakes
+name: Check activation identity across adjacent profiler snapshots
 on:
   push:
-    branches: [probe/clock-bracket-1273-20270102]
+    branches: [probe/follow-return-1274-20270102]
 permissions:
   contents: read
 env:
@@ -75,7 +75,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for mode in inherited native native inherited; do
+              for mode in native inherited inherited native; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
@@ -117,7 +117,7 @@ jobs:
               assert r["player_request"]==str(n)+"/48000"
               mode,condition,totals=recording_conditions(r)
               settings.add(condition)
-              assert mode==("inherited" if num in (1,4) else "native")
+              assert mode==("native" if num in (1,4) else "inherited")
               assert condition[1]==3
               result=[]
               for name in ["system","microphone"]:
@@ -331,7 +331,8 @@ jobs:
                           outcome=[entry["same_ticks"]]
                           for side in (a,b):
                               value=side["return_wake"]
-                              outcome.extend([value["driver_to_callback"],value["follower"]])
+                              follow=side["wake_follow"]
+                              outcome.extend([value["driver_to_callback"],value["follower"],follow["status"],follow["signal"],follow["next_state"],follow["phase"]])
                           delays[tuple(outcome)]+=nframes
               assert sum(delays.values())==joint.get(("far","rise","rise","below","below"),0)
               print("::notice::jump",num,mode,totals["missing"],sched["wait_ns"],json.dumps([joint.most_common(),controls,delays.most_common()],separators=(",",":")))
@@ -383,7 +384,7 @@ jobs:
           assert len(settings)==1
           from capture_slice_report import compare
           report=compare(rows,compact=True)
-          assert report["first"]=="inherited"
+          assert report["first"]=="native"
           metrics=["missing","missing_before","missing_worker","missing_after","missing_boundary","missing_unanchored","shared","shared_worker","shared_worker_gap_flat","shared_worker_gap_rise","shared_worker_gap_uncertain","system_worker_xruns","microphone_worker_xruns","wait_ms_per_second"]
           for mode in ("inherited","native"):
               data=report[mode]

@@ -372,6 +372,63 @@ def node_observation(cycle, node):
 ReturnWake = namedtuple("ReturnWake", "driver_to_callback follower")
 
 
+def follower_phase(low, high, wake, finish):
+    follower = "unavailable"
+    if finish is not None:
+        if high < wake:
+            follower = "before"
+        elif low > finish:
+            follower = "after"
+        elif wake <= low and high <= finish:
+            follower = "inside"
+        else:
+            follower = "uncertain"
+    return follower
+
+
+WakeFollow = namedtuple("WakeFollow", "status signal next_state phase")
+
+
+def follow_return(history, index, node, edge):
+    """Look one observation ahead only for the very same pending activation."""
+    from pipewire_cycles import cycle_reference_ns
+
+    if index is None:
+        return WakeFollow(None, None, "unmatched", None)
+    current = history[index]
+    recovery, status, signal, awake, finish = node_observation(current, node)
+    if recovery is not False or signal is None:
+        return WakeFollow(status, None, "unavailable", None)
+    sample = edge.get("callback") or {}
+    bounds = sample.get("from_reference_ns", sample.get("from_cycle_ns"))
+    relative = None
+    if bounds is not None:
+        reference = cycle_reference_ns(edge["after"])
+        low, high = reference+bounds[0], reference+bounds[1]
+        relative = "before" if high < signal else "at_or_after" if low >= signal else "uncertain"
+
+    def result(state, phase=None):
+        return WakeFollow(status, relative, state, phase)
+
+    if finish is not None:
+        return result("current_finished")
+    if status != "triggered" and awake is None:
+        return result("invalid")
+    if index+1 == len(history) or history[index+1]["sequence"] != current["sequence"]+1:
+        return result("disconnected")
+    following = history[index+1]
+    recovery, state, later, wake, end = node_observation(following, node)
+    if recovery is not False or later is None:
+        return result("unavailable")
+    if later != signal:
+        return result("changed")
+    if awake is not None and awake != wake:
+        return result("conflict")
+    if end is None:
+        return result("pending" if state == "triggered" or wake is not None else "invalid")
+    return result("finished", follower_phase(low, high, wake, end) if bounds is not None else None)
+
+
 def return_wake(cycle, node, edge):
     """Compare the local return callback with this observation's driver and input wakes."""
     from pipewire_cycles import cycle_reference_ns
@@ -394,16 +451,7 @@ def return_wake(cycle, node, edge):
     reference = cycle_reference_ns(edge["after"])
     low, high = reference+lo, reference+hi
     _, _, _, wake, finish = node_observation(cycle, node)
-    follower = "unavailable"
-    if finish is not None:
-        if high < wake:
-            follower = "before"
-        elif low > finish:
-            follower = "after"
-        elif wake <= low and high <= finish:
-            follower = "inside"
-        else:
-            follower = "uncertain"
+    follower = follower_phase(low, high, wake, finish)
     _, _, _, driver, _ = node_observation(cycle, None)
     if driver is None:
         delay = "no_wake"
@@ -651,6 +699,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         unique = span and span[0] == span[1] and span[2] == span[3]
         edge["unique_clock"] = bool(unique)
         edge["return_wake"] = return_wake(history[span[3]] if unique else None, node, edge)
+        edge["wake_follow"] = follow_return(history, span[3] if unique else None, node, edge)
         edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
         if edge["repeated_driver"]:
@@ -901,7 +950,9 @@ def shared_losses(tracks, ranges):
                 timing = edge["driver_steps"], callbacks, repeated, followers, wide
         wakes = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("return_wake")
                       if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
-        key = sw, sx, mw, mx, same, source, timing, wakes
+        follows = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("wake_follow")
+                        if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
+        key = sw, sx, mw, mx, same, source, timing, wakes, follows
         groups[key] += part["frames"]
         if "mix_positions" in part:
             positions[key].update(part["mix_positions"])
@@ -912,10 +963,12 @@ def shared_losses(tracks, ranges):
             distances[key].update(split)
     rows = []
     for key, frames in groups.items():
-        sw, sx, mw, mx, same, source, timing, wakes = key
+        sw, sx, mw, mx, same, source, timing, wakes, follows = key
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
-        for name, wake in zip(INPUTS, wakes, strict=True):
+        for name, wake, follow in zip(INPUTS, wakes, follows, strict=True):
+            if follow is not None:
+                row[name]["wake_follow"] = follow._asdict()
             if wake is not None:
                 row[name]["return_wake"] = wake._asdict()
         if positions:

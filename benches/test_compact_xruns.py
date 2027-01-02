@@ -90,6 +90,28 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             self.assertEqual(read(301, 350), ("below", "after"))
             self.assertEqual(read(9, 11), ("uncertain", "before"))
 
+    def test_pending_execution_requires_the_same_signal_and_consistent_wake(self):
+        stamp = 12_000_000
+        done = dict(status="finished", signal=stamp+1, awake=stamp+20, finish=stamp+80)
+        pending = dict(done, status="triggered", awake=stamp-5, finish=stamp-1)
+        def read(first=pending, second=done, seq=5, flags=0, bounds=(25, 75)):
+            history = [dict(sequence=4, stamp=stamp, flags=0, followers=dict(node=first)),
+                       dict(sequence=seq, stamp=stamp+3_000_000, flags=flags, followers=dict(node=second))]
+            sample = dict(from_cycle_ns=[-999, 999], from_reference_ns=bounds) if bounds else None
+            return compact.follow_return(history, 0, "node", dict(after=576, callback=sample))
+
+        self.assertEqual(read(), ("triggered", "at_or_after", "finished", "inside"))
+        self.assertEqual(read(bounds=(-1, 0)), ("triggered", "before", "finished", "before"))
+        self.assertEqual(read(bounds=(0, 2)).signal, "uncertain")
+        self.assertEqual(read(bounds=None), ("triggered", None, "finished", None))
+        self.assertEqual(read(first=done).next_state, "current_finished")
+        self.assertEqual(read(second=pending).next_state, "pending")
+        self.assertEqual(read(second=dict(done, signal=stamp+2)).next_state, "changed")
+        self.assertEqual(read(first=dict(done, status="awake", awake=stamp+19)).next_state, "conflict")
+        self.assertEqual(read(second=dict(done, finish=stamp)).next_state, "invalid")
+        self.assertEqual(read(seq=6).next_state, "disconnected")
+        self.assertEqual(read(flags=2).next_state, "unavailable")
+
     def test_return_wakes_do_not_merge_equal_counter_and_wait_states(self):
         a = dict(before=144, after=432, wait_class="S", xrun_change="rise",
                  return_wake=compact.ReturnWake("below", "inside"))
