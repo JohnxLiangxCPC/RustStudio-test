@@ -30,6 +30,36 @@ def skips(first, second):
     return None
 
 
+def verify_mix(text, traces, tracks):
+    """Independently enumerate distinct positions in a minute of labelled playback."""
+    result = {}
+    for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
+        prefix = label+" rejected packet"
+        lines = [s for s in text.splitlines() if s.startswith(prefix)]
+        trace = traces[name]
+        rows = trace["rows"]
+        expected = []
+        if trace["omitted"]:
+            expected = [f"{prefix} overlap unavailable (incomplete trace)."]
+        elif rows:
+            positions = set()
+            if len(rows) > 64:
+                raise ValueError("too many retained rejections")
+            for row in rows:
+                a, length = row["start"], row["frames"]
+                if type(a) is not int or type(length) is not int or length not in (128, 256):
+                    raise ValueError("invalid labelled rejection position")
+                positions.update(range(max(0, a), min(RATE*60, a+length)))
+            misses = tracks[name]["mix_returns"]
+            lost = sum(any(m["start"] <= i < m["end"] for m in misses) for i in positions)
+            result[name] = dict(positions=len(positions), missing=lost)
+            expected = [f"{prefix}s covered {len(positions)} distinct frame positions within the recording. "
+                        f"Of these, {lost} were missing from this input in the mix."]
+        if lines != expected:
+            raise ValueError("rejected positions disagree with mix coverage")
+    return result
+
+
 def review(take):
     stage = take["stage"]
     if stage == "complete" and "discontinuity" not in take:

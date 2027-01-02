@@ -18,6 +18,26 @@ def refused():
 
 
 class Admission(unittest.TestCase):
+    def test_rejected_ranges_are_a_union_clipped_to_both_mix_edges(self):
+        from fixture_admission import verify_mix
+        take = workload(25)
+        system = take["rejections"]["system"]
+        system["rows"] = [dict(start=start, frames=128) for start in (1000, 950, 1000, -126, 2879999)]
+        line = ("System audio rejected packets covered 181 distinct frame positions within the recording. "
+                "Of these, 128 were missing from this input in the mix.")
+
+        def check(text):
+            return verify_mix(text, take["rejections"], take["cycles"])
+
+        self.assertEqual(check(line), dict(system=dict(positions=181, missing=128)))
+        for bad in ("", line+"\n"+line, line.replace("181", "309"), line.replace("128", "256")):
+            with self.assertRaises(ValueError):
+                check(bad)
+        system["omitted"] = 1
+        self.assertEqual(check("System audio rejected packet overlap unavailable (incomplete trace)."), {})
+        with self.assertRaises(ValueError):
+            check(line)
+
     def test_repeated_clock_preserves_decisions_not_xrun_assignments(self):
         t = refused()
         expected = dict(packet=22, start_step=0, cycle_step=0, mix_overlap=0, skip_before=0,
