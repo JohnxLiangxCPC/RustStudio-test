@@ -25,6 +25,20 @@ def fixture():
 
 
 class CompactGaps(unittest.TestCase):
+    def test_unavailable_mix_ranges_are_distinct_from_invalid_totals(self):
+        sizes = dict.fromkeys(compact.INPUTS, {})
+        for total, summary, reason in (
+            (None, None, "missing mixer report"),
+            (127, dict(ranges=[], shared=1), "length mismatch: 127 frames, expected 128"),
+            (128, dict(ranges=[], shared=0), "shared loss mismatch: 0 frames, expected 1"),
+            (128, dict(ranges=None, shared=1), "incomplete mixer loss ranges"),
+        ):
+            with (self.subTest(reason=reason),
+                  patch.object(compact, "read_track", return_value=([], {})),
+                  patch.object(compact, "mixer_report", return_value=(total, summary)),
+                  self.assertRaisesRegex(ValueError, reason)):
+                compact.summarize("", sizes, dict(both=1), 128)
+
     def test_validate_wait_classes_and_boundary(self):
         text = fixture()
         def read(value):

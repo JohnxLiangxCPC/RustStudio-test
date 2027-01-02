@@ -369,8 +369,14 @@ def summarize(text, sizes, capture, frames):
         edges, summary[name] = read_track(text, name, sizes[name])
         tracks[name] = dict(gaps=edges)
     total, mix = mixer_report(text, tracks)
-    if total != frames or not mix or mix["ranges"] is None or mix["shared"] != capture["both"]:
-        raise ValueError("need complete mixer coverage for compact gaps")
+    if not mix:
+        raise ValueError("missing mixer report for compact gaps")
+    if total != frames:
+        raise ValueError(f"compact mix length mismatch: {total} frames, expected {frames}")
+    if mix["shared"] != capture["both"]:
+        raise ValueError(f"compact shared loss mismatch: {mix['shared']} frames, expected {capture['both']}")
+    if mix["ranges"] is None:
+        raise ValueError("incomplete mixer loss ranges for compact gaps")
     traces = {}
     for name, stats in summary.items():
         edges = tracks[name]["gaps"]
