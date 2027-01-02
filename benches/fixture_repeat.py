@@ -1,14 +1,25 @@
 """Count real mixer losses and source skips around repeated 128-frame driver clocks."""
-from fixture_admission import labels, review, skips
+from fixture_admission import labelled_blocks, review, skips
 from fixture_cadence import PACKET, RATE, TRACKS
 from fixture_windows import regions
 from full_hd_empty_schedule import bounds
 from full_hd_repeat_report import audit
 
 
+def returning_blocks(blocks, packet):
+    """Keep the first raw return distinct from the next verifiable source label."""
+    end = packet
+    while end < len(blocks) and type(blocks[end]) is not int:
+        end += 1
+    prefix = blocks[packet:end]
+    return dict(first="labelled" if not prefix else prefix[0],
+                zero=prefix.count("zero"), unknown=prefix.count("unknown"),
+                first_label_after_packets=end-packet if end < len(blocks) else None)
+
+
 def source_evidence(take, track):
     """Only a complete loss with both neighbouring labels can confirm a raw skip."""
-    raw = labels(take)
+    blocks = labelled_blocks(take)
     edges = [row for row in take["fixture_steps"]["system"]["edges"] if "gap" in row]
     if len(edges) != len(track["gaps"]):
         raise ValueError("missing source gap")
@@ -30,7 +41,8 @@ def source_evidence(take, track):
         gap = track["gaps"][i]
         edge = edges[i]
         packet = edge["packet"]
-        prior, current = raw[packet-1:packet+1]
+        prior, current = (v if type(v) is int else None for v in blocks[packet-1:packet+1])
+        row["return_blocks"] = returning_blocks(blocks, packet)
         jump = skips(prior, current)
         left = None if None in (before, prior) else before-prior-PACKET+1
         right = None if None in (after, current) else after-current

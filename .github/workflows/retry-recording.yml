@@ -1,7 +1,7 @@
-name: Validate saved mixer ranges at calibration markers
+name: Check unlabelled raw returns and compare mixer positions
 on:
   push:
-    branches: [probe/pulse-guards-970-20270102]
+    branches: [probe/raw-return-971-20270102]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_audio_device_review test_pulse_age test_clock_rejections test_probe_adjustments test_probe_handoffs 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_numbered_blocks test_fixture_repeat test_full_hd_audio test_fixture_windows test_repeat_clocks test_full_hd_repeat_report test_lite_mixer_onsets test_full_hd_empty_schedule test_fixture_admission test_clock_rejections test_full_hd_cycles test_recording_xruns test_fixture_load test_full_hd_one_packet_report test_full_hd_one_packet test_full_hd_capture test_encoder_activity test_full_hd_player test_audio_server_hold test_full_hd_schedule test_lite_paired_schedule test_full_hd_lock test_fixture_cadence 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }

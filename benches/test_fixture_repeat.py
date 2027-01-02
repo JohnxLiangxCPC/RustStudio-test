@@ -71,6 +71,8 @@ class RepeatedMix(unittest.TestCase):
         self.assertEqual(data["remaining"]["shared"], 192)
         self.assertEqual(data["anchors"], 4)
         row, = data["system_losses"]
+        self.assertEqual(row.pop("return_blocks"), dict(first="labelled", zero=0, unknown=0,
+                                                        first_label_after_packets=0))
         self.assertEqual(row, dict(offset=-64, overlap=64, frames=128, mix_skip=128, raw_frames=128,
                                    raw_offset=0, raw_skip=128, before_delta=0, after_delta=0,
                                    accepted=True, late_frames=0, matched=True))
@@ -92,6 +94,19 @@ class RepeatedMix(unittest.TestCase):
         t["audio_server_pause"]["observed_ns"] -= 1
         with self.assertRaisesRegex(ValueError, "stop interval"):
             pause_coverage(t)
+
+    def test_distinguish_zero_from_unknown_before_next_raw_label(self):
+        from fixture_repeat import returning_blocks, source_evidence
+        for state, other in (("unknown", "zero"), ("zero", "unknown")):
+            take = recording()
+            take["source_blocks"]["runs"][1:2] = [[128, 1, state], [128, 2, other], [128, 72, 25*128]]
+            take["source_blocks"]["mix"][0].update(after=None, after_delta=None, source_skip=None)
+            take["fixture_steps"]["system"]["edges"][0]["source_skip"] = None
+            row = source_evidence(take, take["packets"]["system"])[1000]
+            self.assertFalse(row["matched"])
+            self.assertIsNone(row["raw_skip"])
+            self.assertEqual(row["return_blocks"], {"first": state, state: 1, other: 2, "first_label_after_packets": 3})
+        self.assertIsNone(returning_blocks([128, "zero"], 1)["first_label_after_packets"])
 
     def test_no_implicit_zero_when_clock_or_mix_evidence_is_invalid(self):
         for change in ("clock", "period", "anchor", "total", "labels"):

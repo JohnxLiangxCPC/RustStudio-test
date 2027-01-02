@@ -3,7 +3,7 @@ from fixture_cadence import PACKET, RATE, TRACKS, verify_rejections
 from numbered_returns import FRAMES
 
 
-def labels(take):
+def labelled_blocks(take):
     """Only the system route carries exact stereo source labels."""
     inventory = take["source_blocks"]["runs"]
     count = take["input_sizes"]["system"]["packets"]
@@ -14,7 +14,7 @@ def labels(take):
         if width != PACKET or type(length) is not int or not 0 < length <= count-len(result):
             raise ValueError("invalid block size")
         if first in ("zero", "unknown"):
-            result.extend([None]*length)
+            result.extend([first]*length)
         elif type(first) is int and 0 <= first <= FRAMES-length*PACKET:
             result.extend(first+i*PACKET for i in range(length))
         else:
@@ -22,6 +22,10 @@ def labels(take):
     if len(result) != count:
         raise ValueError("incomplete source labels")
     return result
+
+
+def labels(take):
+    return [value if type(value) is int else None for value in labelled_blocks(take)]
 
 
 def skips(first, second):
