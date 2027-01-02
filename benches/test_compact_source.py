@@ -1,0 +1,45 @@
+import unittest
+
+import compact_source as source
+import full_hd_capture as hd
+
+
+class CompactSource(unittest.TestCase):
+    def test_only_an_exact_bracket_can_identify_the_preceding_packet(self):
+        for values, expected in (([0, 128, 256, 384], "in_order"), ([0, 256, 128, 384], "reversed"),
+                                 ([0, 256, 128, None], "unknown"), ([0, 256, 128, 385], "other"),
+                                 ([None, 128, 128, None], "same"), ([0, None, None, 384], "unknown")):
+            with self.subTest(values=values):
+                self.assertEqual(source.order(values), expected)
+
+    def test_numbered_order_and_whole_capture_are_independent(self):
+        text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted
+system numbered repeat: 2 0 256 128 384
+system label runs: 5 retained, 0 packets omitted
+system label run: 0 0 1
+system label run: 1 256 1
+system label run: 2 128 1
+system label run: 3 384 1
+system label run: 4 128 1
+system channel failures: 0 retained, 0 omitted"""
+        sizes = dict(packets=5, min_frames=128, max_frames=128)
+        track = dict(events={2: {}}, rejected={2})
+        result = source.attach(text, sizes, track)
+        self.assertEqual(result["orders"], dict(reversed=1))
+        event = track["events"][2]["source"]
+        self.assertEqual(event["absent"], [0, 0])
+        self.assertEqual(event["next_labels"]["rejected_only_in_pair"], 128)
+        result = source.attach(text.replace("run: 4 128", "run: 4 512"), sizes, track)
+        self.assertEqual(result["absent"], [128, 128])
+        for key, value in (("events", None), ("events", {}), ("rejected", set()), ("rejected", {1, 2})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                source.attach(text, sizes, dict(track, **{key: value}))
+        for old, new in (("2 0 256", "2 0 128"), ("0 packets omitted", "1 packets omitted"),
+                         ("system channel failures", "other")):
+            with self.assertRaises(ValueError):
+                source.attach(text.replace(old, new), sizes, track)
+
+    def test_numbered_compact_probe_needs_profiled_128_frame_playback(self):
+        for flags in (dict(compact_gap_tail=True, player_frames=128), dict(compact_xruns=True, player_frames=256)):
+            with self.assertRaises(ValueError):
+                hd.trial(None, None, None, None, {}, numbered_returns=True, **flags)

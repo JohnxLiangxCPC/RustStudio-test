@@ -359,7 +359,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                       and temporary_player is None and quantum is None and player_frames in (128, 256)
                       and server_pause_ms is None and player_pause_ms is None and capture_slice is None
                       and not (reference_pause or trace_encoder or gst_aac))
-    if numbered_returns and not (cycle_control or labelled_switch or period_control):
+    compact_labels = compact_xruns and numbered_returns and player_frames == 128
+    if numbered_returns and not (cycle_control or labelled_switch or period_control or compact_labels):
         raise ValueError("numbered returns require a supported control or a 256/128 player switch")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
                                       or (capture_slice == "100us" and not cycle_control)
@@ -701,7 +702,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["labelled_switch"] = True
         elif period_control:
             report["numbered_period"] = player_frames
-        elif numbered_returns:
+        elif numbered_returns and not compact_labels:
             from numbered_returns import parse
             report["numbered_returns"] = parse(text, report["input_sizes"]["system"])
             if player_pause_ms is not None:
@@ -729,7 +730,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             raise RuntimeError("profiler failed")
         raw.seek(0)
         if compact_xruns:
-            finish_ordinary(report, folder, points, packet_text=text, compact=True, profile=(raw, graph))
+            finish_ordinary(report, folder, points, packet_text=text, compact=True, profile=(raw, graph),
+                            numbered=compact_labels)
             return
         logs = (root / "audio.log", diagnostics) if trace_wakeups else None
         try:
@@ -790,7 +792,7 @@ def check_packet_recording(report, text):
     check_rejected_mix(report, text, packets)
 
 
-def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, profile=None):
+def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, profile=None, numbered=False):
     """Keep independent file and scheduler checks even when a trace is truncated."""
     report["profiler"] = profile is not None
     try:
@@ -799,6 +801,10 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
             report["stage"] = "compact gaps"
             summary, tracks, ranges = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
             report["compact_gaps"] = summary
+            if numbered:
+                from compact_source import attach
+                report["stage"] = "compact source"
+                report["compact_source"] = attach(packet_text, report["input_sizes"]["system"], tracks["system"])
             if profile is not None:
                 from compact_xruns import analyze
                 report["stage"] = "compact profiler"
@@ -1229,7 +1235,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-gap-trace", action="store_true",
                         help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--numbered-returns", action="store_true",
-                        help="label system playback during a cycle control, paired 128/256-frame capture or player switch")
+                        help="label playback during 128-frame compact xruns, cycle control, paired capture or player switch")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-driver-timers", action="store_true",

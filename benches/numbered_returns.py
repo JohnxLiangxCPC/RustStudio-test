@@ -31,7 +31,14 @@ def numbered_wave(path, seconds=100):
 
 
 def parse(text, sizes):
-    """Never treat an absent counter or truncated history as a zero."""
+    data = parse_labels(text, sizes)
+    if "runs" in data:
+        data["gap_packets"] = gap_packets(text, data["packets"])
+    return data
+
+
+def parse_labels(text, sizes):
+    """Read the independent label inventory without requiring detailed gap clocks."""
     lines = [line for line in text.splitlines() if line.startswith("system numbered ")]
     head = re.fullmatch(r"system numbered packets: (\d+) of (\d+) verified, (\d+) retained, 0 omitted",
                         lines[0] if lines else "")
@@ -58,7 +65,6 @@ def parse(text, sizes):
     if "system label run" in text:
         from numbered_coverage import parse_runs
         data["runs"] = parse_runs(text, data)
-        data["gap_packets"] = gap_packets(text, total)
     if "system channel failure" in text:
         from numbered_channels import parse_failures
         data["channels"] = parse_failures(text, data)

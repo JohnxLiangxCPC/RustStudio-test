@@ -216,6 +216,7 @@ def summarize(text, sizes, capture, frames):
         edges = tracks[name]["gaps"]
         inventory = rejected(text, name, sizes[name])
         rows, info = inventory
+        tracks[name]["rejected"] = set(rows)
         traces[name] = dict(info, rows=[row for row, _ in rows.values()])
         tracks[name]["mix_returns"] = [dict(start=r["start"], end=r["start"]+r["frames"])
                                        for r in mix["ranges"] if name in r]
