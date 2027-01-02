@@ -19,6 +19,27 @@ Lite failed Input timestamp gaps  ·  Microphone  ·  1 before mixing, widest 51
             with self.assertRaises(ValueError):
                 failed_repeats(bad)
 
+    def test_each_failure_needs_its_own_first_repeat_intervals(self):
+        from lite_retry_visibility import failed_repeats
+
+        text = """Lite retry repeats system 0
+Lite retry repeats microphone 1 2 510 0
+Lite stopped interval microphone 102 99 -1 none
+Lite failed Input timestamp gaps  ·  System audio  ·  0 before mixing, widest 0 frames
+Lite failed Input timestamp gaps  ·  Microphone  ·  1 before mixing, widest 512 frames
+Lite failed Rejected repeated starts  ·  Microphone  ·  1 immediately after a one-packet gap. Each repeated the previous start and length. Counted separately from missing audio.
+Lite failed First rejected repeat  ·  Microphone  ·  Compared with buffered audio at rejection  ·  2 identical, 510 different, 0 unavailable stereo frames
+Lite failed Return to first rejected repeat  ·  Microphone  ·  dequeue 102 ns, mixer delivery 99 ns, graph clock -1 frames, stream ticks unavailable"""
+        timing = failed_repeats(text)["microphone"]["first_timing"]
+        self.assertEqual(timing, dict(dequeue_ns=102, delivery_ns=99, graph_step=-1, stream_step=None))
+        zero = text.replace("-1 none", "0 0").replace("-1 frames", "0 frames").replace("ticks unavailable", "ticks 0 frames")
+        self.assertEqual(failed_repeats(zero)["microphone"]["first_timing"]["stream_step"], 0)
+        for bad in (text.replace("interval microphone", "interval system"), text.replace("102 ns", "103 ns"),
+                    text.replace("99 -1", "99 0"), text.replace("102", str(2**64)), text.rsplit("\n", 1)[0],
+                    text+"\n"+text.splitlines()[2], text+"\n"+text.splitlines()[-1]):
+            with self.assertRaises(ValueError):
+                failed_repeats(bad)
+
     def test_only_one_specific_source_permission_may_change(self):
         default = ("default", "rwxm-")
         hidden = ("33", "-----")

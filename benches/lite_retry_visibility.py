@@ -110,6 +110,30 @@ def failed_repeats(text):
             raise ValueError("unexpected failed input report")
         inputs[name] = dict(gaps=int(match[1]))
     verify_repeats(text, text, "failed", inputs)
+    # Both failed attempts print the same labels. Validate each report
+    # before combining it with the other attempt's publication counters.
+    from clock_rejections import check_first_timing
+    prefix = "Lite failed Return to first rejected repeat"
+    intervals = [s for s in text.splitlines() if s.startswith("Lite stopped interval")]
+    expected = []
+    for name, label in LABELS.items():
+        report = inputs[name]["rejected_repeats"]
+        if not report or not report["packets"]:
+            continue
+        match = intervals and re.fullmatch(
+            rf"Lite stopped interval {name} (\d{{1,20}}) (\d{{1,20}}) (-?\d{{1,20}}|none) (\d{{1,20}}|none)",
+            intervals.pop(0))
+        if not match:
+            raise ValueError("missing stopped repeat interval")
+        values = [None if v == "none" else int(v) for v in match.groups()]
+        timing = dict(zip(("dequeue_ns", "delivery_ns", "graph_step", "stream_step"), values, strict=True))
+        check_first_timing(timing)
+        report["first_timing"] = timing
+        graph, stream = ("unavailable" if v is None else f"{v} frames" for v in values[2:])
+        expected.append(f"{prefix}  ·  {label}  ·  dequeue {values[0]} ns, mixer delivery {values[1]} ns, "
+                        f"graph clock {graph}, stream ticks {stream}")
+    if intervals or [s for s in text.splitlines() if s.startswith(prefix)] != expected:
+        raise ValueError("wrong interrupted repeat interval")
     return {name: item["rejected_repeats"] for name, item in inputs.items()}
 
 
