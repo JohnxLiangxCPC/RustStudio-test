@@ -374,6 +374,35 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         history[3]["driver_observation"].update(signal=10**12)
         self.assertIsNone(compact.repeated_driver(history, 1, 5)[1].signal)
 
+    def test_follow_only_original_signal_until_packet_return(self):
+        name = compact.NODES[0]
+        history = []
+        for i, t in enumerate([0, 1, 1, 1, 2, 3, 4]):
+            row = dict(status="triggered", signal=3000001, awake=6000001, finish=6000010)
+            history.append(dict(sequence=i, stamp=3000000*t, duration=144, followers={name: row}))
+        rows = [c["followers"][name] for c in history]
+        rows[4]["status"] = "awake"
+        rows[5]["status"] = "finished"
+
+        def follow(last=5):
+            first, second = compact.repeated_driver(history, 0, last, node=name)
+            self.assertIsNone(first.completion)
+            return second.completion
+
+        self.assertEqual(follow(), ("finished", 2, "reached", "below", "reached"))
+        self.assertEqual(follow(4), ("pending", 1, None, None, None))
+        rows[5]["finish"] = 6000000
+        self.assertEqual(follow().state, "unavailable")
+        rows[5].update(finish=9000000, awake=6000000)
+        self.assertEqual(follow(), ("finished", 2, "below", "reached", "reached"))
+        for signal, state in [(3000002, "advanced"), (3000000, "earlier"), (0, "unavailable")]:
+            rows[4]["signal"] = signal
+            self.assertEqual(follow(), (state, 1, None, None, None))
+        history[4]["followers"].clear()
+        self.assertEqual(follow().state, "unavailable")
+        rows[3]["status"] = "not-triggered"
+        self.assertEqual(follow(), ("unavailable", 0, None, None, None))
+
     def test_recovery_links_distinct_followers_and_packet_decisions(self):
         system, mic = compact.NODES
         history = []
@@ -403,6 +432,8 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         peer = row["followers"]["microphone"]
         self.assertEqual(peer["packets"], ("accepted", "end"))
         self.assertEqual([r["awake"] for r in peer["observations"]], ["same", "same"])
+        self.assertEqual(peer["observations"][-1]["completion"],
+                         dict(state="finished", steps=0, wake="below", service="below", total="below"))
         self.assertNotIn("600000", str(row))
         tracks["system"]["events"] = {}
         self.assertEqual(compact.recovery_packets(tracks["system"], a), ("accepted", "rejected"))

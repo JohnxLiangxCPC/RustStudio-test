@@ -238,7 +238,15 @@ def endpoint_change(history, counts, by_frame, edge):
 DriverRepeat = namedtuple("DriverRepeat", "step same_cycle recovery status signal awake")
 
 
-FollowerRepeat = namedtuple("FollowerRepeat", "step status signal awake")
+FollowerRepeat = namedtuple("FollowerRepeat", "step status signal awake completion")
+Completion = namedtuple("Completion", "state steps wake service total")
+
+
+def follower_report(pair):
+    row = pair._asdict()
+    if pair.completion is not None:
+        row["completion"] = pair.completion._asdict()
+    return row
 
 
 def repeated_driver(history, first, last, *, node=None):
@@ -267,12 +275,33 @@ def repeated_driver(history, first, last, *, node=None):
         if (status not in ("awake", "finished") or signal is None or not valid(awake) or awake < signal
                 or status == "finished" and (not valid(finish) or finish < awake)):
             awake = None
-        return recovery, status, signal, awake
+        return recovery, status, signal, awake, finish if status == "finished" and awake is not None else None
 
     def direction(a, b):
         if a is None or b is None:
             return None
         return "same" if a == b else "advanced" if b > a else "earlier"
+
+    def completion(start, signal):
+        # Follow one invocation only. Never borrow timestamps from the next
+        # signal, or search beyond the packet that closes the gap.
+        period = history[start]["duration"]*10**9
+
+        def classify(delay):
+            return "reached" if delay*48000 >= period else "below"
+
+        for j in range(start, last+1):
+            _, status, current, wake, finish = read(history[j])
+            steps = j-start
+            change = direction(signal, current)
+            if change != "same":
+                return Completion(change or "unavailable", steps, None, None, None)
+            if status == "finished":
+                if finish is None:
+                    return Completion("unavailable", steps, None, None, None)
+                return Completion("finished", steps, classify(wake-signal),
+                                  classify(finish-wake), classify(finish-signal))
+        return Completion("pending", last-start, None, None, None)
 
     rows = []
     for i in range(first, last):
@@ -281,13 +310,14 @@ def repeated_driver(history, first, last, *, node=None):
             continue
         a, b = left.get("cycle"), right.get("cycle")
         same = a == b if unsigned(a) and unsigned(b) else None
-        prior, state, signal, awake = read(left)
-        current, next_state, next_signal, next_awake = read(right)
+        prior, state, signal, awake, _ = read(left)
+        current, next_state, next_signal, next_awake, _ = read(right)
         changes = (state, next_state), direction(signal, next_signal), direction(awake, next_awake)
         if node is None:
             rows.append(DriverRepeat(i-first, same, (prior, current), *changes))
         else:
-            rows.append(FollowerRepeat(i-first, *changes))
+            end = i+1 == last or history[i+2]["stamp"] != right["stamp"]
+            rows.append(FollowerRepeat(i-first, *changes, completion(i+1, next_signal) if end else None))
     return tuple(rows)
 
 
@@ -397,7 +427,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
                 row["repeated_driver"] = ([r._asdict() for r in edge["repeated_driver"]]
                                           if edge["unique_clock"] else None)
                 if edge["repeated_driver"]:
-                    row["follower"] = [r._asdict() for r in edge["follower"]]
+                    row["follower"] = [follower_report(r) for r in edge["follower"]]
     deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
                   after=counts[-1]-counts[end])
     buckets = {}
@@ -528,7 +558,7 @@ def shared_losses(tracks, ranges):
             steps, callbacks, repeated, followers = timing
             if repeated:
                 row["repeated_driver"] = [pair._asdict() for pair in repeated]
-                row["followers"] = {name: dict(observations=[r._asdict() for r in observations],
+                row["followers"] = {name: dict(observations=[follower_report(r) for r in observations],
                                              packets=decisions)
                                     for name, (observations, decisions) in zip(INPUTS, followers, strict=True)}
             row["driver"] = steps._asdict()
