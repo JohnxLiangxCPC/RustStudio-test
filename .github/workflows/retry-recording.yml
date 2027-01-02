@@ -1,7 +1,7 @@
-name: Review compact gaps in single-player load captures
+name: Compare scheduled follower counters with compact losses
 on:
   push:
-    branches: [probe/compact-load-1068-20270102]
+    branches: [probe/compact-xruns-1069-20270102]
 permissions:
   contents: read
 env:
@@ -22,7 +22,7 @@ jobs:
         run: |
           rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs
           cd benches
-          python3 -B -m unittest test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -72,7 +72,7 @@ jobs:
                 if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
-                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --compact-gap-tail --negotiated-quantum --player-frames $n --expect-first system $opt $lock || failed=1
+                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --compact-xruns --negotiated-quantum --player-frames $n --expect-first system $opt $lock || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -95,9 +95,12 @@ jobs:
           assert len(rows)==2
           for num,r in enumerate(rows,1):
               print("::notice::summary",num,json.dumps(r.get("compact_gaps"),separators=(",",":")))
-              assert r["stage"]=="compact coverage" and len(r["files"])==7 and not r["profiler"]
+              print("::notice::xrun",num,json.dumps(r.get("compact_xruns"),separators=(",",":")))
+              assert r["stage"]=="compact coverage" and len(r["files"])==7 and r["profiler"]
               assert r["gap_trace"] and "packet_clocks" not in r and not r["released_locks"]
               for name,data in r["compact_gaps"].items():
-                  assert data["compact"]>=0
+                  view=r["compact_xruns"][name]
+                  assert sum(view["increments"].values())==view["xruns"]
+                  assert sum(view["scopes"].values())==data["detailed"]+data["compact"]
                   assert sum(data["mix"].values())==r["capture"][name]
           PY

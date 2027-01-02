@@ -286,9 +286,13 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
           trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False, numbered_returns=False,
-          rejoin_check=None, compact_gap_tail=False):
+          rejoin_check=None, compact_gap_tail=False, compact_xruns=False):
     from cut_pressure import Load
     from native_priority import recorder_error
+    if compact_xruns:
+        if no_profiler or compact_gap_tail:
+            raise ValueError("choose one compact recording mode")
+        compact_gap_tail = True
     if compact_gap_tail:
         if packet_clocks_only or capture_slice is not None or player_frames not in (128, 256, 512):
             raise ValueError("compact gaps need one explicit player and a separate recorder-only trial")
@@ -296,7 +300,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     if packet_clocks_only:
         if no_gap_trace or capture_slice not in (None, "inherited", "native"):
             raise ValueError("packet clocks require gap tracing and a stable slice from startup")
-        no_profiler = True
+        no_profiler = not compact_xruns
     # The player is already active when the recorder starts. Locking keeps
     # that negotiated period, without a second player or an AAC layout change.
     profile_lock = (recorder_lock and quantum is None and trace_cycles and decode_audio_gaps
@@ -335,9 +339,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("sampling delay requires paired workers")
     if paired_workers and not trace_cycles:
         raise ValueError("paired workers require cycle tracing")
-    if no_profiler and (not (no_gap_trace or packet_clocks_only) or quantum is not None or server_pause_ms is not None
-                        or paired_workers or gst_aac):
-        raise ValueError("unprofiled recording requires ordinary or packet-only output and negotiated periods")
+    if (no_profiler or compact_xruns) and (not (no_gap_trace or packet_clocks_only) or quantum is not None
+                                         or server_pause_ms is not None or paired_workers or gst_aac):
+        raise ValueError("ordinary and compact recordings require negotiated periods and stable playback")
     # Keep the same encoder, requested period and AAC layout as the
     # recorder-only trial. Add pw-profiler without continuous worker reads.
     cycle_control = (trace_cycles and not paired_workers and not no_profiler
@@ -724,6 +728,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if profiler.wait(timeout=5):
             raise RuntimeError("profiler failed")
         raw.seek(0)
+        if compact_xruns:
+            finish_ordinary(report, folder, points, packet_text=text, compact=True, profile=(raw, graph))
+            return
         logs = (root / "audio.log", diagnostics) if trace_wakeups else None
         try:
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
@@ -783,14 +790,19 @@ def check_packet_recording(report, text):
     check_rejected_mix(report, text, packets)
 
 
-def finish_ordinary(report, folder, points, *, packet_text=None, compact=False):
+def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, profile=None):
     """Keep independent file and scheduler checks even when a trace is truncated."""
-    report["profiler"] = False
+    report["profiler"] = profile is not None
     try:
         if compact:
             from compact_gaps import summarize
             report["stage"] = "compact gaps"
             report["compact_gaps"] = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
+            if profile is not None:
+                from compact_xruns import analyze
+                report["stage"] = "compact profiler"
+                report["compact_xruns"] = analyze(*profile, points, packet_text, report["input_sizes"],
+                                                  report["compact_gaps"])
         elif packet_text is not None:
             report["stage"] = "packet clocks"
             check_packet_recording(report, packet_text)
@@ -1205,6 +1217,8 @@ if __name__ == "__main__":
                         help="start only the extra test encoder with SCHED_BATCH and nice 0")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
+    parser.add_argument("--compact-xruns", action="store_true",
+                        help="compare private gaps with scheduled PipeWire follower counter changes")
     parser.add_argument("--compact-gap-tail", action="store_true",
                         help="check private gap positions and wait classes without detailed packet clocks")
     parser.add_argument("--packet-clocks-only", action="store_true",
@@ -1286,7 +1300,8 @@ if __name__ == "__main__":
               paired_workers=args.paired_workers,
               paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler,
               packet_clocks_only=args.packet_clocks_only, numbered_returns=args.numbered_returns,
-              rejoin_check=args.rejoin_check, compact_gap_tail=args.compact_gap_tail)
+              rejoin_check=args.rejoin_check, compact_gap_tail=args.compact_gap_tail,
+              compact_xruns=args.compact_xruns)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
