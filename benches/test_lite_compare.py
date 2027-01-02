@@ -347,6 +347,31 @@ class CompareSaved(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad, ["a", "b"], self.inspect)
 
+    def test_saved_intervals_do_not_migrate_across_reports_or_inputs(self):
+        from lite_compare import first_intervals
+
+        a = "dequeue 17 ns, mixer delivery 9 ns, graph clock 0 frames, stream ticks 0 frames"
+        b = "dequeue 11 ns, mixer delivery 8 ns, graph clock -1 frames, stream ticks unavailable"
+        text = (f"Lite saved interval System audio {a}\nLite saved interval Microphone none\n"
+                f"Lite saved interval System audio none\nLite saved interval Microphone {b}")
+        lines = [f"System audio return to first rejected repeat  ·  Previous  ·  {a}",
+                 f"Microphone return to first rejected repeat  ·  Latest  ·  {b}"]
+        counts = [1, None, 0, 2]
+        original = lines+["remaining"]
+        rows = first_intervals(text, counts, original)
+        self.assertEqual(rows[0]["stream_step"], 0)
+        self.assertIsNone(rows[3]["stream_step"])
+        self.assertEqual(original, ["remaining"])
+        self.assertIsNone(first_intervals("", counts, []))
+        for bad in (lines[:1], lines*2, [lines[0].replace("Previous", "Latest"), lines[1]],
+                    [lines[0], lines[1].replace(b, a)]):
+            with self.assertRaises(ValueError):
+                first_intervals(text, counts, bad)
+        for bad in (text.replace("17", str(2**64)), text.replace("System audio", "Microphone"),
+                    text.replace("none", a), text.replace(a, "none"), ""):
+            with self.assertRaises(ValueError):
+                first_intervals(bad, counts, lines.copy())
+
     def test_repeat_comparison_requires_both_inputs_in_each_saved_take(self):
         values = ("6 1 0", "6 2 1", "unavailable", "6 1 0")
         raw = "".join(f"Lite saved repeats {v}\n" for v in values)

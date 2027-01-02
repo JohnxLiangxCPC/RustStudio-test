@@ -18,6 +18,8 @@ struct Saved {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     first_repeats: [Option<studio_recorder::RepeatComparison>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    first_intervals: [Option<studio_recorder::RepeatTiming>; 2],
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     steady_requested: bool,
@@ -131,6 +133,8 @@ impl Saved {
             rejected_repeats: timing.map(|t| t.and_then(repeat_count)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             first_repeats: timing.map(|t| t.and_then(first_repeat)),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            first_intervals: timing.map(|t| t?.dequeue?.first_repeat_timing),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -491,6 +495,18 @@ fn report(previous: Saved, current: Saved) -> String {
                 )
                 .unwrap();
             }
+            for (label, take) in [("Previous", &previous), ("Latest", &current)] {
+                if take.rejected_repeats[i].is_some_and(|n| n > 0)
+                    && take.first_repeats[i].is_some()
+                    && let Some(interval) = take.first_intervals[i]
+                {
+                    write!(
+                        text,
+                        "\n{name} return to first rejected repeat  ·  {label}  ·  {interval}"
+                    )
+                    .unwrap();
+                }
+            }
         }
         if previous.holes[i] == 0 && current.holes[i] == 0 {
             continue;
@@ -587,6 +603,8 @@ mod tests {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             first_repeats: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            first_intervals: [None; 2],
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             steady_requested: false,
@@ -676,6 +694,46 @@ mod tests {
             "Microphone first rejected repeat vs buffered audio  ·  Previous unavailable  ·  Latest {first}"
         )));
         assert_eq!(text.matches("first rejected repeat").count(), 2);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn first_intervals_need_a_valid_repeat_on_the_same_input_and_take() {
+        let mut a = take(48_000, [0, 0], 0);
+        let first = studio_recorder::RepeatComparison {
+            equal: 0,
+            different: 128,
+            unavailable: 0,
+        };
+        let interval = studio_recorder::RepeatTiming {
+            dequeue: std::time::Duration::from_nanos(24000),
+            delivery: std::time::Duration::from_nanos(8500),
+            graph_step: Some(0),
+            stream_step: Some(0),
+        };
+        let next = studio_recorder::RepeatTiming {
+            graph_step: Some(-1),
+            stream_step: None,
+            ..interval
+        };
+        a.rejected_repeats = [Some(1), Some(0)];
+        a.first_repeats = [Some(first); 2];
+        a.first_intervals = [Some(interval); 2];
+        let mut b = a;
+        b.rejected_repeats = [Some(1), Some(1)];
+        b.first_repeats = [None, Some(first)];
+        b.first_intervals = [Some(next); 2];
+        let text = report(a, b);
+        assert_eq!(text.matches("return to first rejected repeat").count(), 2);
+        assert!(text.contains(&format!(
+            "System audio return to first rejected repeat  ·  Previous  ·  {interval}"
+        )));
+        assert!(text.contains(&format!(
+            "Microphone return to first rejected repeat  ·  Latest  ·  {next}"
+        )));
+        a.first_intervals = [None; 2];
+        b.rejected_repeats = [None; 2];
+        assert!(!report(a, b).contains("return to first rejected repeat"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

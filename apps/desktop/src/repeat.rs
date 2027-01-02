@@ -355,6 +355,11 @@ pub(super) fn check(
             let sizes = timing.packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
             check_repeat_interval(&report, name, timing.dequeue);
+            if let Some(interval) = timing.dequeue.and_then(|t| t.first_repeat_timing) {
+                println!("Lite saved interval {name} {interval}");
+            } else {
+                println!("Lite saved interval {name} none");
+            }
             let prefix = format!("First rejected repeat  ·  {name}  ·  ");
             let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
             if let Some(first) = timing.dequeue.and_then(|t| t.first_repeat) {

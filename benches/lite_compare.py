@@ -123,6 +123,40 @@ def first_comparisons(text, packets, counts, lines):
     return result
 
 
+def first_intervals(text, counts, lines):
+    """Compare each interval with its own saved take, excluding any intervening failure."""
+    from clock_rejections import check_first_timing
+    rows = [s for s in text.splitlines() if s.startswith("Lite saved interval")]
+    marker = " return to first rejected repeat  ·  "
+    shown = [s for s in lines if marker in s]
+    if not rows and not shown:
+        return None
+    if len(rows) != 4 or counts is None:
+        raise ValueError("incomplete saved repeat timings")
+    expected = []
+    result = []
+    for i, (name, row, count) in enumerate(zip(["System audio", "Microphone"]*2, rows, counts, strict=True)):
+        prefix = f"Lite saved interval {name} "
+        if not count and row == prefix+"none":
+            result.append(None)
+            continue
+        match = re.fullmatch(prefix+r"dequeue (\d{1,20}) ns, mixer delivery (\d{1,20}) ns, "
+                             r"graph clock (?:(-?\d{1,20}) frames|unavailable), "
+                             r"stream ticks (?:(\d{1,20}) frames|unavailable)", row)
+        if not count or not match:
+            raise ValueError("wrong first interval for saved input")
+        keys = ("dequeue_ns", "delivery_ns", "graph_step", "stream_step")
+        timing = dict(zip(keys, (None if s is None else int(s) for s in match.groups()), strict=True))
+        check_first_timing(timing)
+        result.append(timing)
+        label = "Previous" if i < 2 else "Latest"
+        expected.append(name+marker+label+"  ·  "+row[len(prefix):])
+    if sorted(shown) != sorted(expected):
+        raise ValueError("first repeat timings disagree with saved takes")
+    lines[:] = [s for s in lines if marker not in s]
+    return result
+
+
 def repeat_counts(text, lines):
     """Check the extra comparison rows against both snapshots in capture order."""
     raw = re.findall(r"^Lite saved repeats(.*)$", text, re.M)
@@ -167,6 +201,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
     repeats = repeat_counts(text, lines)
     comparisons = first_comparisons(text, packets, repeats, lines)
+    intervals = first_intervals(text, repeats, lines)
     # The two standalone reports are captured in save order. A temporary
     # length on one input must never migrate to its peer or to the next take.
     reports = text.split("Lite length report end\n")
@@ -282,6 +317,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             outputs[-1]["rejected_repeats"] = repeats[2*index:2*index+2]
         if comparisons is not None:
             outputs[-1]["first_repeats"] = comparisons[2*index:2*index+2]
+        if intervals is not None:
+            outputs[-1]["first_intervals"] = intervals[2*index:2*index+2]
         if any(timings):
             outputs[-1]["worker"] = timings[index]
         if any(recorded):
