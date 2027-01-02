@@ -126,10 +126,12 @@ class SliceSummary(TestCase):
         done = dict(status="finished", signal="below", awake="below", finish="below")
         nodes = {k: done.copy() for k in ("driver", "system", "microphone")}
         wide = dict(step=0, recovery=[False, True], before=nodes, after=deepcopy(nodes))
-        repeat = dict(step=1, recovery=(True, False))
-        row = dict(wide_steps=[wide], repeated_driver=[repeat])
+        repeat = dict(step=1, recovery=(True, False), status=("finished", "triggered"))
+        row = dict(wide_steps=[wide], repeated_driver=[repeat],
+                   followers={name: dict(observations=[dict(status=("finished", "awake"))])
+                              for name in ("system", "microphone")})
         self.assertEqual(wide_recovery(row), dict(spacing="adjacent", recovery="enters_exits",
-                                                  before="all_below", after="all_below"))
+                                                  adjacent_cycle="unknown", before="all_below", after="all_below"))
         nodes["microphone"]["finish"] = "multiple"
         self.assertEqual(wide_recovery(row)["before"], "mixed")
         for key in ("before", "after"):
@@ -154,6 +156,34 @@ class SliceSummary(TestCase):
             wide_recovery(row)
         del wide["after"]
         self.assertEqual(wide_recovery(row)["before"], "unknown")
+
+    def test_adjacent_recovery_agrees_on_each_nodes_status_and_driver_cycle(self):
+        from capture_slice_report import wide_recovery
+        from copy import deepcopy
+        idle = dict(status="not-triggered", signal=None, awake=None, finish=None)
+        nodes = dict(driver=dict(idle, status="triggered", signal="early"), system=idle, microphone=idle)
+        wide = dict(step=1, recovery=[False, False], before=nodes, after=nodes)
+        repeat = dict(step=2, recovery=[False, True], same_cycle=True, status=["triggered", "finished"])
+        row = dict(wide_steps=[wide], repeated_driver=[repeat],
+                   followers={name: dict(observations=[dict(status=["not-triggered", "triggered"])])
+                              for name in ("system", "microphone")})
+        self.assertEqual(wide_recovery(row)["recovery"], "enters_on_repeat")
+        for same, expected in ((True, "same"), (False, "different"), (None, "unknown")):
+            repeat["same_cycle"] = same
+            self.assertEqual(wide_recovery(row)["adjacent_cycle"], expected)
+        for name in ("driver", "system", "microphone"):
+            sample = deepcopy(row)
+            item = (sample["repeated_driver"][0] if name == "driver"
+                    else sample["followers"][name]["observations"][0])
+            item["status"][0] = "awake"
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                wide_recovery(sample)
+        repeat["same_cycle"] = 1
+        with self.assertRaises(ValueError):
+            wide_recovery(row)
+        repeat["step"] += 1
+        self.assertNotIn("adjacent_cycle", wide_recovery(row))
+        self.assertEqual(wide_recovery(row)["recovery"], "other")
 
     def test_compact_positions_keep_shared_ambiguous_and_boundary_frames(self):
         from copy import deepcopy

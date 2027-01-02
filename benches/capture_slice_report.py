@@ -126,6 +126,24 @@ def recovery_order(row):
     return order, "accepted"
 
 
+def repeated_cycle(row, wide, repeated):
+    """Match two descriptions of the same profiler snapshot at adjacent steps."""
+    from driver_recovery import STATES
+    if "after" not in wide:
+        return "unknown"
+    same = repeated.get("same_cycle")
+    if same is not None and type(same) is not bool:
+        raise ValueError("invalid driver cycle comparison")
+    for name in ("driver", "system", "microphone"):
+        observation = repeated if name == "driver" else row["followers"][name]["observations"][0]
+        states = observation.get("status")
+        if (not isinstance(states, (list, tuple)) or len(states) != 2
+                or any(state not in STATES for state in states)
+                or states[0] != wide["after"][name]["status"]):
+            raise ValueError("inconsistent status at shared observation")
+    return "unknown" if same is None else "same" if same else "different"
+
+
 def wide_recovery(row):
     """Only called for a last wide step known to precede the first repeat."""
     from driver_recovery import STATES
@@ -143,8 +161,14 @@ def wide_recovery(row):
     if not between and left[1] != right[0]:
         raise ValueError("inconsistent recovery at shared observation")
     flags = (*left, *right)
-    result["recovery"] = ("unknown" if None in flags else "enters_exits"
-                          if flags == (False, True, True, False) else "other")
+    if None in flags:
+        result["recovery"] = "unknown"
+    elif flags == (False, True, True, False):
+        result["recovery"] = "enters_exits"
+    elif not between and flags == (False, False, False, True):
+        result["recovery"] = "enters_on_repeat"
+    else:
+        result["recovery"] = "other"
 
     def completion(sample):
         order = ("early", "below", "one", "multiple")
@@ -169,6 +193,8 @@ def wide_recovery(row):
             raise ValueError("incomplete wide step observations")
         driver, system, mic = (completion(nodes[k]) for k in ("driver", "system", "microphone"))
         result[point] = "all_"+driver if driver == system == mic else "mixed"
+    if not between:
+        result["adjacent_cycle"] = repeated_cycle(row, wide, repeated)
     return result
 
 
