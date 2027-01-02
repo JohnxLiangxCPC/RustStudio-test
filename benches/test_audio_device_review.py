@@ -45,6 +45,15 @@ system first zero return positions: before gain 80 zero, 16 with signal, 8 missi
         self.assertNotIn("empty_returns", saved["microphone"])
         old = device_row(text.rsplit("\n", 1)[0], "system", HOUR, recovery=False)[-1]
         self.assertNotIn("first_read", old["empty_returns"])
+        for verdict in ("accepted", "rejected"):
+            raw = text+"\nsystem zero return clock: "+verdict
+            if verdict == "rejected":
+                with self.assertRaisesRegex(ValueError, "clock"):
+                    device_row(raw, "system", HOUR, recovery=False)
+                raw = raw.replace("rejected 0", "rejected 1")
+            row["system"].update(device_row(raw, "system", HOUR, recovery=False)[-1])
+            tracks = review(json.loads(json.dumps(row)), "synthetic")["baseline"]["tracks"]
+            self.assertEqual(tracks["system"]["empty_returns"]["first_clock"], verdict)
         with self.assertRaisesRegex(ValueError, "offline replay"):
             review(dict(row, report_type="offline_clock_replay"), "synthetic")
 
@@ -58,6 +67,13 @@ system first zero return positions: before gain 80 zero, 16 with signal, 8 missi
         valid = dict(marked=2, packets=1, frames=128)
         self.assertEqual(track_summary(dict(track, empty_returns=valid), HOUR)["empty_returns"], valid)
         # Only one 128-frame packet fits when every other packet must be at most 480.
+        first = dict(zero=0, signal=0, missing=0, unchecked=128)
+        rejected = dict(valid, first_clock="rejected", first_read=first)
+        self.assertEqual(track_summary(dict(track, empty_returns=rejected), HOUR)["empty_returns"], rejected)
+        for bad in (dict(rejected, first_clock="accepted"), dict(rejected, first_clock=True),
+                    dict(valid, first_clock="accepted")):
+            with self.assertRaisesRegex(ValueError, "clock"):
+                track_summary(dict(track, empty_returns=bad), HOUR)
         with self.assertRaisesRegex(ValueError, "outside EMPTY"):
             track_summary(dict(track, empty_returns=dict(valid, packets=2, frames=256)), HOUR)
 
@@ -69,6 +85,10 @@ system first zero return positions: before gain 80 zero, 16 with signal, 8 missi
                      minimum=480, maximum=480, changes=0))
         first = dict(zero=480, signal=0, missing=0, unchecked=0)
         valid = dict(marked=2, packets=2, frames=960, first_read=first)
+        accepted = dict(valid, first_clock="accepted")
+        self.assertEqual(track_summary(dict(track, empty_returns=accepted), HOUR)["empty_returns"], accepted)
+        with self.assertRaisesRegex(ValueError, "clock"):
+            track_summary(dict(track, empty_returns=dict(valid, first_clock="rejected")), HOUR)
         self.assertEqual(track_summary(dict(track, empty_returns=valid), HOUR)["empty_returns"], valid)
         for bad in (dict(valid, marked=3), dict(valid, packets=0, frames=0), dict(valid, frames=961),
                     dict(valid, first_read=dict(first, zero=479)), dict(valid, first_read=dict(first, signal=False)),

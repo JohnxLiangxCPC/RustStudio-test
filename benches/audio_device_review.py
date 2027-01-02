@@ -197,6 +197,25 @@ def empty_returns(track, result, mixed):
                 or read["signal"]+read["zero"] > mixed-result["missing"]):
             raise ValueError("invalid first EMPTY return read")
         checked["first_read"] = read
+    if "first_clock" in row:
+        verdict = row["first_clock"]
+        if verdict not in ("accepted", "rejected") or "first_read" not in checked:
+            raise ValueError("invalid first EMPTY return clock")
+        if sizes:
+            # Remove this one packet from its clock class. The other
+            # packets must still fit the observed size bounds.
+            rejected = verdict == "rejected"
+            dropped = sizes["rejected_frames"]
+            left = (dropped if rejected else sizes["raw_frames"]-dropped)-length
+            counts = result.get("packet_counts")
+            if counts:
+                others = (counts["rejected"] if rejected else counts["raw"]-counts["rejected"])-1
+                possible = others >= 0 and low*others <= left <= high*others
+            else:
+                possible = left >= 0 and (left+high-1)//high <= left//low
+            if not possible:
+                raise ValueError("inconsistent first EMPTY return clock")
+        checked["first_clock"] = verdict
     return checked
 
 

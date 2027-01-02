@@ -80,13 +80,18 @@ def device_row(text, name, mixed, *, recovery):
     elif runs:
         raise ValueError(f"unexpected {name} gaps")
     timing = timestamp_summary(name, jumps, widest)
-    if f"{name} all-zero returns" in text or f"{name} first zero return" in text:
+    if any(f"{name} {part}" in text for part in ("all-zero returns", "first zero return", "zero return clock")):
         from pipewire_audio import graph_markers
 
         markers = graph_markers(text, name, jumps)
         returns = dict(marked=markers["empty_marked"], **markers["empty_zero_returns"])
         if "first_empty_zero_read" in markers:
             returns["first_read"] = markers["first_empty_zero_read"]
+        if "first_empty_zero_clock" in markers:
+            verdict = markers["first_empty_zero_clock"]
+            if verdict == "rejected" and not rejected:
+                raise ValueError(f"inconsistent {name} first zero return clock")
+            returns["first_clock"] = verdict
         timing["empty_returns"] = returns
     if " pair runnable wait:" in text:
         from full_hd_pairs import ready_pairs
