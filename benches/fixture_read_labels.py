@@ -103,4 +103,40 @@ def capture(text, take):
     if counts["missing"] != take["capture"]["system"]:
         raise ValueError("pre-gain totals differ from capture")
     checks = compare(runs, labelled_blocks(take), take["rejections"]["system"])
-    return dict(runs=len(runs), totals=dict(counts), refused=checks)
+    result = dict(runs=len(runs), totals=dict(counts), refused=checks)
+    if "audio_server_pause" in take:
+        result["pause"] = pause_reads(runs, take["audio_server_pause"], checks)
+    return result
+
+
+def pause_reads(runs, hold, refused):
+    """Compare exact positions with the confirmed stop and the first second after it."""
+    from fixture_recovery import STABLE
+
+    start, end = hold["mix_interval"]
+    if (type(start) is not int or type(end) is not int or not 0 <= start < end <= runs[-1][1]
+            or end-start != hold["confirmed_ticks"]):
+        raise ValueError("invalid confirmed pause")
+    limit = min(runs[-1][1], end+RATE)
+
+    def coverage(left, right):
+        counts = Counter()
+        for a, b, value in runs:
+            width = min(b, right)-max(a, left)
+            if width > 0:
+                counts["labelled" if type(value) is int else value] += width
+        if sum(counts.values()) != right-left:
+            raise ValueError("incomplete pause reads")
+        return dict(counts)
+
+    # parse guarantees maximal, consecutive source labels within a numbered run.
+    candidates = [(max(end, a), min(limit, b)) for a, b, v in runs
+                  if type(v) is int and a < limit and b > end]
+    stable = next((a for a, b in candidates if b-a >= STABLE), None)
+    return dict(during=coverage(start, end), after=coverage(end, limit),
+                first=candidates[0][0]-end if candidates else None,
+                stable=stable-end if stable is not None else None,
+                source=at(runs, stable) if stable is not None else None,
+                refused=[dict(packet=r["packet"], offset=r["start"]-end,
+                              overlap=max(0, min(end, r["start"]+PACKET)-max(start, r["start"])))
+                         for r in refused])

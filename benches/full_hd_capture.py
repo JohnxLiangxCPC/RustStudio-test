@@ -1015,7 +1015,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                            transitions(text, name)["events"])
                 from fixture_silence import capture as stereo_returns
                 report["stereo_returns"] = stereo_returns(text, report, tracks)
-                if "rejoin" in report:
+                if "rejoin" in report or "audio_server_pause" in report:
                     from fixture_read_labels import capture as read_labels
                     report["pre_gain_labels"] = read_labels(text, report)
             if "temporary" in report:
