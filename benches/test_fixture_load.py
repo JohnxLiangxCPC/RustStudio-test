@@ -1,0 +1,84 @@
+import unittest
+
+from fixture_load import contrast, distance, review
+from test_fixture_cadence import workload
+
+
+def sample(fps=30):
+    take = workload(fps)
+    phase_ns = round(2*10**9/fps)
+    take.update(encoder_activity=dict(phase_ns=phase_ns), paired_workers=dict(sampler=dict(delay_us=1000)))
+    for name in ("system", "microphone"):
+        window = take["cycles"][name]["gaps"][0]["return_window"]
+        window["returning"]["delta"] = 1
+        window["following"] = dict(delta=1)
+
+    def window(offset, cpu, wait):
+        return dict(offset_ns=10**9+offset, span_ns=5333333, encoder=dict(inner_ns=cpu, outer_ns=cpu+3),
+                    workers=dict(capture=dict(wait_ns=wait), server=dict(wait_ns=[0, 0])))
+
+    ones = dict(system=1, microphone=1)
+    gap = window(0, 100, [0, 1])
+    phase = dict(shift=750//fps, gap=gap, before=window(-phase_ns, 81, [10, 11]),
+                 after=window(phase_ns, 96, [12, 20]))
+    take["one_packet"] = [dict(start=1000, offset_ns=10**9, indices=dict(system=0, microphone=0),
+                               frames=128, matched=True, encoder_phase=phase, whole=gap["workers"],
+                               xruns=ones, returning=ones.copy(), following=ones.copy()),
+                          dict(start=10600, matched=False)]
+    return take
+
+
+class PhaseControls(unittest.TestCase):
+    def test_counter_bounds_keep_uncertain_charges(self):
+        self.assertEqual(contrast([5, 30], [0, 5], [0, 0]), "unresolved")
+        self.assertEqual(contrast([None, 1], [2, None], [3, 5]), "lower")
+        self.assertEqual(contrast([20, 25], [None, None], [1, 2]), "unknown")
+        for bad in ([2, 1], [-1, 0], [False, 0], [None, -1]):
+            with self.assertRaises(ValueError):
+                contrast([0, 0], [None, None], bad)
+
+    def test_matching_intervals_and_unmatched_loss(self):
+        for fps in (25, 30):
+            r = review(sample(fps))
+            self.assertEqual([r[k] for k in ("shared", "matched", "both_controls")], [2, 1, 1])
+            self.assertEqual(r["changes"], dict(encoder=dict(higher=1), capture=dict(lower=1), server=dict(equal=1)))
+
+    def test_missing_encoder_read_does_not_remove_worker_information(self):
+        take = sample()
+        phase = take["one_packet"][0]["encoder_phase"]
+        phase["after"]["encoder"] = None
+        change = review(take)["rows"][0]["change"]
+        self.assertEqual(change, dict(encoder="unknown", capture="lower", server="equal"))
+        phase["before"] = None
+        r = review(take)
+        self.assertEqual(r["both_controls"], 0)
+        self.assertEqual(set(r["rows"][0]["change"].values()), {"unknown"})
+
+    def test_unrelated_clock_or_changed_evidence_is_rejected(self):
+        self.assertFalse(distance(80_021_000, 30))
+        for field, bad in (("span_ns", 533333), ("offset_ns", 10**9), ("offset_ns", -1)):
+            t = sample()
+            t["one_packet"][0]["encoder_phase"]["after"][field] = bad
+            with self.assertRaisesRegex(ValueError, "spacing"):
+                review(t)
+        for field, value in (("shift", 30), ("shift", 25.0)):
+            t = sample()
+            t["one_packet"][0]["encoder_phase"][field] = value
+            with self.assertRaisesRegex(ValueError, "paired gap"):
+                review(t)
+        t = sample()
+        t["one_packet"][0]["following"]["microphone"] = 0
+        with self.assertRaisesRegex(ValueError, "counter windows"):
+            review(t)
+
+    def test_duplicate_or_reassigned_packet_and_failed_profile(self):
+        t = sample()
+        t["one_packet"].append(t["one_packet"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            review(t)
+        t = sample()
+        t["one_packet"][0]["indices"]["system"] = 1
+        with self.assertRaisesRegex(ValueError, "moved"):
+            review(t)
+        with self.assertRaisesRegex(ValueError, "complete locked"):
+            review(sample() | dict(discontinuity={}))
