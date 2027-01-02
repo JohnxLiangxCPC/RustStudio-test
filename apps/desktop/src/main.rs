@@ -595,6 +595,31 @@ impl Desktop {
         })
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    fn latency_advice(&mut self, ui: &mut Ui) {
+        // Prefer the observed outcome of a larger request to another
+        // suggestion based solely on the last recording.
+        if let Some(tip) = self.recorder.gap_comparison.latency_tip(&self.recorder) {
+            ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
+        } else if let Some(next) = self.recorder.suggested_latency() {
+            ui.horizontal_wrapped(|ui| {
+                let (label, hint) = if self.recorder.has_saved_take() {
+                    ("Saved input gaps", "An input with gaps in the saved video received shorter packets. Try a longer interval for both inputs next time. This may increase delay and may not prevent gaps.")
+                } else {
+                    ("Preview gaps", "Request a longer input interval next time. Select a source to preview again.")
+                };
+                ui.label(RichText::new(label).size(12.0).color(AMBER));
+                if ui.small_button(format!("Try {} frames", next as u32))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.recorder.set_audio_latency(next);
+                    ui.ctx().request_repaint();
+                }
+            });
+        }
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         Frame::new()
             .fill(PANEL)
@@ -708,11 +733,13 @@ impl Desktop {
                     )
                     .on_hover_text(help)
                     .on_disabled_hover_text(help);
-                    if editable && let Some(tip) = self.recorder.gap_comparison.short_slice_tip(&self.recorder)
-                        .or_else(|| self.recorder.gap_comparison.latency_tip(&self.recorder))
-                    {
+                    if editable && let Some(tip) = self.recorder.gap_comparison.short_slice_tip(&self.recorder) {
                         ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
                     }
+                }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                if self.recorder.control().is_none() && !self.confirm && !self.picker.busy() {
+                    self.latency_advice(ui);
                 }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())

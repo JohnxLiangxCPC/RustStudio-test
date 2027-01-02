@@ -1175,6 +1175,58 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
+    fn unchanged_packet_size_takes_precedence_over_another_latency_button() {
+        use studio_platform::linux::audio::AudioLatency::{Frames1024, Frames2048};
+
+        let mut app = crate::Desktop::new(false);
+        let r = &mut app.recorder;
+        r.set_audio_latency(Frames1024);
+        super::super::tests::finish_take(r, 1);
+        r.take_latency = Frames1024;
+        // Seed the same pending action as a saved take with short packets.
+        r.remember_interrupted_check();
+        assert_eq!(r.suggested_latency(), Some(Frames2048));
+        let first = Saved {
+            mode: r.mode(),
+            packets: [Some((128, 128)); 2],
+            ..take(48_000, [128, 0], 0)
+        };
+        let current = Saved {
+            request: 1024,
+            ..first
+        };
+        r.gap_comparison.push(Some(first));
+        r.gap_comparison.push(Some(current));
+
+        let ctx = egui::Context::default();
+        let visible = |app: &mut crate::Desktop| {
+            let output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            let mut counts = [0; 2];
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    let label = t.galley.text();
+                    counts[0] += usize::from(label.starts_with("Input latency request rose"));
+                    counts[1] += usize::from(label == "Try 2048 frames");
+                }
+            }
+            counts
+        };
+        assert_eq!(visible(&mut app), [1, 0]);
+        assert_eq!(app.recorder.audio_latency(), Frames1024);
+        app.confirm = true;
+        assert_eq!(visible(&mut app), [0, 0]);
+        app.confirm = false;
+        app.recorder.gap_comparison.previous = Some(Saved {
+            packets: [Some((256, 256)); 2],
+            ..first
+        });
+        assert_eq!(visible(&mut app), [0, 1]);
+        app.recorder.set_audio_latency(Frames2048);
+        assert_eq!(visible(&mut app), [0, 0]);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
     fn latency_tip_requires_persistent_gaps_on_the_same_fixed_input() {
         use studio_platform::linux::audio::AudioLatency::Frames1024;
 

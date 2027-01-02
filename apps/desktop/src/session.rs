@@ -232,6 +232,31 @@ impl Recorder {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    fn longer_latency(&self) -> Option<studio_platform::linux::audio::AudioLatency> {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024, Frames2048};
+        match self.take_latency {
+            Frames960 => Some(Frames1024),
+            Frames1024 => Some(Frames2048),
+            Frames2048 => None,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) fn remember_interrupted_check(&mut self) {
+        self.latency_suggestion = self.longer_latency();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) fn suggested_latency(&self) -> Option<studio_platform::linux::audio::AudioLatency> {
+        // A cancellation request can still finish with an error.
+        if self.job.is_none() && self.outcome.is_some() {
+            self.latency_suggestion
+        } else {
+            None
+        }
+    }
+
     pub fn mode(&self) -> RecordingMode {
         self.mode
     }
