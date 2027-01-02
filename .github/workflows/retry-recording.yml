@@ -1,7 +1,7 @@
-name: Check saved three-load evidence and nonzero rejection handling
+name: Verify actual rejection neighborhoods even when the clock is discontinuous
 on:
   push:
-    branches: [probe/review-cadence-943-20270101]
+    branches: [probe/cadence-admission-944-20270101]
 permissions:
   contents: read
 env:
@@ -12,7 +12,7 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -21,8 +21,110 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_fixture_cadence test_probe_handoffs test_probe_adjustments test_fixture_delivery test_probe_runnable test_audio_device_review test_probe_relink test_full_hd_capture test_full_hd_cycles test_fixture_steps test_native_dispatch test_node_wakeups test_clock_rejections 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 10
+        run: |
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
+          sudo timeout 225 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Build recorder
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        id: capture
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              dpkg-query -W pipewire-bin
+              for fps in 25 0 30; do
+                opt=""
+                if test "$fps" -gt 0; then opt="--extra-encoder-fps $fps --extra-encoder-nice 0"; fi
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock $opt || failed=1
+              done
+              exit "$failed"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          if test "$failed" -ne 0; then
+            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Check packet coverage without exporting raw clocks or media
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
+        run: |
+          python3 -B - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys,traceback
+          sys.path.insert(0,"benches")
+          with open(sys.argv[1]) as stream:
+              rows=[json.loads(s) for s in stream if s.startswith("{")]
+          from fixture_cadence import summarize, compare, verify_rejections
+          assert [r["extra_encoder_fps"] or 0 for r in rows]==[25,0,30]
+          for r in rows:
+              fps=r["extra_encoder_fps"] or 0
+              c=r.get("capture",{})
+              b=r.get("source_blocks",{})
+              tracks=r.get("cycles",r.get("packets",{}))
+              errors=r.get("discontinuity",{}).get("unaligned",{})
+              counts=[]
+              rejected=[]
+              for name in ("system","microphone"):
+                  q=r["rejections"][name]
+                  s=r["fixture_steps"][name]
+                  assert s["verified_snapshots"]==len(tracks[name]["gaps"]) and s["returning_packets"]
+                  try:
+                      adjacent=verify_rejections(r,name)
+                  except Exception as e:
+                      print("::error::admission",fps,name,type(e).__name__,str(e)[:100])
+                      raise
+                  for item in q["rows"]:
+                      neighbors=[(x["role"],x["gap"]) for x in item["neighbors"]]
+                      rejected.append((name,item["packet"],item.get("start_step"),item.get("cycle_step"),item["mix_overlap"],neighbors))
+                  counts.append((s["packets"],s["verified_snapshots"],len(q["rows"]),q["omitted"],tracks[name].get("worker_xruns"),adjacent))
+              print("::notice::capture",fps,r["stage"],[c[k] for k in ("frames","drops","repeats","late_slots","system","microphone","both")],c["encoder"]["over_budget"],len(r["files"]),r["external"],counts,errors.get("repeated_edges"),r["shared_spacing"])
+              assert b and sum(x["end"]-x["start"] for x in b["mix"])==c["system"] and len(r["files"])==7
+              assert not c["missing"] or "input_returns" in tracks["interruptions"]
+              assert r["player_request"]=="256/48000" and "paired_workers" not in r
+              if fps:
+                  assert r["priority"]["encoder_nice"]==0 and r["priority"]["frames"]>0
+              if rejected:
+                  print("::notice::refused",fps,rejected[:8])
+              if r["stage"]!="complete":
+                  continue
+              report=summarize(r)
+              data=report.pop("rows")
+              print("::notice::cadence",fps,report,[d["start"] for d in data])
+              if not rejected: print("::notice::details",fps,[(d["start"],d["returning"],d["packet"],d["xruns"],d["waits_ns"]) for d in data][:10])
+          assert all(r["stage"]=="complete" for r in rows)
+          try:
+              print("::notice::verified",[(x["fps"],x["exact_with_75_cycles"],x["both_xrun"],x["rejected_near_gaps"]) for x in compare(rows)])
+          except Exception as e:
+              print("::error::",type(e).__name__,str(e)[:120])
+              raise
+          PY
