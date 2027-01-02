@@ -489,29 +489,72 @@ def return_wake(cycle, node, edge):
     return ReturnWake(delay, follower)
 
 
-def rejected_wake(history, by_frame, node, edge, row):
+PriorActivation = namedtuple("PriorActivation", "state phase retained")
+
+
+def prior_activation(history, index, node, edge):
+    """Test overlap with an independently observed earlier activation, not ownership."""
+    from pipewire_cycles import cycle_reference_ns
+
+    def unknown(reason):
+        return PriorActivation(reason, None, None)
+
+    if index is None or index == 0:
+        return unknown("unmatched")
+    prior, current = history[index-1:index+1]
+    if current["sequence"] != prior["sequence"]+1:
+        return unknown("disconnected")
+    before, status, old, wake, finish = node_observation(prior, node)
+    after, _, new, _, _ = node_observation(current, node)
+    if before is not False or after is not False:
+        return unknown("unavailable")
+    if new is None or old is None:
+        return unknown("no_signal")
+    if new <= old:
+        return unknown("same" if new == old else "reversed")
+    if finish is None:
+        return unknown("pending" if status in ("triggered", "awake") else "invalid")
+
+    # Even invalid and pending observations can retain the preceding raw fields.
+    # Compare them for equality only. Never reuse them to time the new signal.
+    row = current["followers"][node]
+    def retained(field, value):
+        return unsigned_clock(row.get(field)) and row[field] == value
+
+    keep = ("none", "wake", "finish", "both")[retained("awake", wake)+2*retained("finish", finish)]
+    sample = edge.get("callback") or {}
+    bounds = sample.get("from_reference_ns", sample.get("from_cycle_ns"))
+    phase = None
+    if bounds is not None:
+        base = cycle_reference_ns(edge["after"])
+        phase = follower_phase(base+bounds[0], base+bounds[1], wake, finish)
+    return PriorActivation("overlap" if finish > new else "ordered", phase, keep)
+
+
+def rejection_observations(history, by_frame, node, edge, row):
     """Project the callback interval to the rejected delivery's own graph reference."""
     from pipewire_cycles import cycle_reference_ns
 
+    unmatched = ReturnWake("unmatched", None), PriorActivation("unmatched", None, None)
     step = (row.get("deliveries") or {}).get("rejected_step")
     if step is None or not edge["unique_clock"]:
-        return ReturnWake("unmatched", None)
+        return unmatched
     origin = edge["after"]
     target = origin+step
     first, last = by_frame.get(origin, ()), by_frame.get(target, ())
     if len(first) != 1 or len(last) != 1:
-        return ReturnWake("unmatched", None)
+        return unmatched
     i, j = first[0], last[0]
     # A repeated packet start may refer to the same graph sample. Do not
     # advance to the next profiler cycle unless its clock actually matches.
     if (j < i or j+1 == len(history)
             or history[j+1]["sequence"]-history[i]["sequence"] != j+1-i):
-        return ReturnWake("unmatched", None)
+        return unmatched
     transfers = row.get("transfers") or {}
     elapsed = (transfers.get("steps") or {}).get("callback_ns")
     sample = edge.get("callback")
     if elapsed is None or not sample:
-        return ReturnWake("no_callback", None)
+        return ReturnWake("no_callback", None), prior_activation(history, j, node, {})
     prior, current = transfers["prior"], transfers["current"]
     if (not unsigned_clock(elapsed) or prior["callback_to_dequeue_ns"] != sample["to_dequeue_ns"]
             or current["callback_to_dequeue_ns"] is None or current["same_dispatch"]
@@ -520,7 +563,7 @@ def rejected_wake(history, by_frame, node, edge, row):
     offset = elapsed + cycle_reference_ns(origin) - cycle_reference_ns(target)
     bounds = [t+offset for t in sample.get("from_reference_ns", sample["from_cycle_ns"])]
     observation = dict(after=target, callback=dict(from_cycle_ns=bounds, prior_frames=sample["prior_frames"]))
-    return return_wake(history[j], node, observation)
+    return return_wake(history[j], node, observation), prior_activation(history, j, node, observation)
 
 
 def trigger_spacing(cycles, start, end, node):
@@ -721,6 +764,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["unique_clock"] = bool(unique)
         edge["return_wake"] = return_wake(history[span[3]] if unique else None, node, edge)
         edge["wake_follow"] = follow_return(history, span[3] if unique else None, node, edge)
+        edge["prior_activation"] = prior_activation(history, span[3] if unique else None, node, edge)
         edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
         if edge["repeated_driver"]:
@@ -740,7 +784,10 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             row["callback"] = edge.get("callback")
             if "rejection_tick" in row:
                 row["return_wake"] = edge["return_wake"]._asdict()
-                row["rejected_wake"] = rejected_wake(history, by_frame, node, edge, row)._asdict()
+                rejected, preceding = rejection_observations(history, by_frame, node, edge, row)
+                row["rejected_wake"] = rejected._asdict()
+                row["return_prior"] = edge["prior_activation"]._asdict()
+                row["rejected_prior"] = preceding._asdict()
                 # None leaves unresolved endpoints distinct from a bounded
                 # interval in which no scheduled timestamp was repeated.
                 row["wide_steps"] = ([wide_report(r) for r in edge["wide_steps"]]
@@ -973,7 +1020,9 @@ def shared_losses(tracks, ranges):
                       if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
         follows = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("wake_follow")
                         if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
-        key = sw, sx, mw, mx, same, source, timing, wakes, follows
+        priors = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("prior_activation")
+                       if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
+        key = sw, sx, mw, mx, same, source, timing, wakes, follows, priors
         groups[key] += part["frames"]
         if "mix_positions" in part:
             positions[key].update(part["mix_positions"])
@@ -984,10 +1033,12 @@ def shared_losses(tracks, ranges):
             distances[key].update(split)
     rows = []
     for key, frames in groups.items():
-        sw, sx, mw, mx, same, source, timing, wakes, follows = key
+        sw, sx, mw, mx, same, source, timing, wakes, follows, priors = key
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
-        for name, wake, follow in zip(INPUTS, wakes, follows, strict=True):
+        for name, wake, follow, prior in zip(INPUTS, wakes, follows, priors, strict=True):
+            if prior is not None:
+                row[name]["prior_activation"] = prior._asdict()
             if follow is not None:
                 row[name]["wake_follow"] = follow._asdict()
             if wake is not None:

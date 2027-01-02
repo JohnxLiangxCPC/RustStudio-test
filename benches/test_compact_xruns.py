@@ -145,6 +145,29 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(y["system"]["return_wake"]["driver_to_callback"], "no_callback")
         self.assertEqual(y["microphone"]["return_wake"]["follower"], "inside")
 
+    def test_prior_execution_is_separate_from_retained_current_fields(self):
+        stamp = 6_000_000
+        first = dict(status="finished", signal=stamp-30, awake=stamp-20, finish=stamp-5)
+        next_row = dict(first, status="triggered", signal=stamp+1)
+        def read(previous=first, current=next_row, flags=0, step=1, bounds=(-18, -11)):
+            history = [dict(stamp=stamp-3_000_000, flags=flags, sequence=1, followers=dict(node=previous)),
+                       dict(stamp=stamp, flags=0, sequence=1+step, followers=dict(node=current))]
+            sample = dict(from_cycle_ns=[-99, 99], from_reference_ns=bounds, prior_frames=144) if bounds else None
+            edge = dict(after=288, callback=sample)
+            return compact.prior_activation(history, 1, "node", edge)
+
+        self.assertEqual(read(), ("ordered", "inside", "both"))
+        self.assertEqual(read(current=dict(next_row, finish=0), bounds=None), ("ordered", None, "wake"))
+        self.assertEqual(read(current=dict(next_row, awake=0), bounds=(-5, 0)), ("ordered", "uncertain", "finish"))
+        self.assertEqual(read(current=dict(next_row, awake=0, finish=0), bounds=(0, 5)), ("ordered", "after", "none"))
+        self.assertEqual(read(previous=dict(first, finish=stamp+2)).state, "overlap")
+        self.assertEqual(read(current=first).state, "same")
+        self.assertEqual(read(current=dict(next_row, signal=stamp-40)).state, "reversed")
+        self.assertEqual(read(previous=dict(first, status="triggered")).state, "pending")
+        self.assertEqual(read(previous=dict(first, finish=stamp-25)).state, "invalid")
+        self.assertEqual(read(step=2).state, "disconnected")
+        self.assertEqual(read(flags=2).state, "unavailable")
+
     def test_rejected_callback_uses_the_correct_graph_reference_and_transfer(self):
         def cycle(t):
             stamp = t*3_000_000
@@ -155,11 +178,14 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         times = {144*t: [t-1] for t in range(1, 5)}
         callback = dict(from_cycle_ns=[40, 50], prior_frames=144, to_dequeue_ns=20)
         edge = dict(after=288, unique_clock=True, callback=callback)
-        def read(step, elapsed, same=False):
+        def read(step, elapsed, same=False, prior=False):
             transfers = dict(steps=dict(callback_ns=elapsed), prior=dict(callback_to_dequeue_ns=20),
                              current=dict(dequeue_ns=elapsed or 0, callback_to_dequeue_ns=20, same_dispatch=same))
             row = dict(deliveries=dict(rejected_step=step), transfers=transfers)
-            return compact.rejected_wake(history, times, "node", edge, row)
+            return compact.rejection_observations(history, times, "node", edge, row)[int(prior)]
+        self.assertEqual(read(144, 15, prior=True), ("ordered", "inside", "none"))
+        self.assertEqual(read(0, 15, prior=True), ("ordered", "after", "none"))
+        self.assertEqual(read(144, None, prior=True), ("ordered", None, "none"))
         self.assertEqual(read(0, 15), ("below", "inside"))
         callback.update(from_reference_ns=[40, 50], from_cycle_ns=[-10378, 10468])
         self.assertEqual(read(0, 15), ("below", "inside"))
