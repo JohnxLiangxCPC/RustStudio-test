@@ -991,6 +991,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                     steps["returning_packets"] = verify_summary(text, name, deliveries)
                     steps["packet_growth"] = verify_growth(text, name, steps["edges"],
                                                            transitions(text, name)["events"])
+                from fixture_silence import capture as stereo_returns
+                report["stereo_returns"] = stereo_returns(text, report, tracks)
             if "temporary" in report:
                 from full_hd_phase import compare
                 from full_hd_player import transition_audio
