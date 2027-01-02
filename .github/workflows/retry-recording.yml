@@ -1,7 +1,7 @@
-name: Verify locked Linux builds and read 512 Rust stereo failures with the Python verifier
+name: Recheck locked Linux builds and bounded channel reports using Ubuntu mirrors over HTTPS
 on:
   push:
-    branches: [probe/locked-channel-1135-20270102]
+    branches: [probe/locked-channel-1136-20270102]
 permissions:
   contents: read
 env:
@@ -31,8 +31,11 @@ jobs:
         timeout-minutes: 6
         shell: bash
         run: |
-          sudo timeout 85 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
-          sudo timeout 225 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
+          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
+          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
