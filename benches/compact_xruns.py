@@ -10,11 +10,34 @@ from probe_relink import trace_timing
 from worker_trace_pair import NODES
 
 
+def callback_window(poll, prior):
+    """Compare this input's callback to the scheduled cycle, allowing for tick rounding."""
+    from full_hd_schedule import ROUNDING_NS
+
+    if poll is None or poll.get("input_after_first_ns") is None:
+        return None
+    delay = poll["input_after_first_ns"]
+    first, last = poll["callback_cycle_ns"]
+    lo, hi = first+delay-ROUNDING_NS, last+delay+ROUNDING_NS
+    period = prior*10**9
+    reached = "reached" if lo*48000 >= period else "below" if hi*48000 < period else "uncertain"
+    return dict(from_cycle_ns=[lo, hi], after_first_ns=delay, to_dequeue_ns=poll["input_to_dequeue_ns"],
+                prior_frames=prior, period=reached)
+
+
 def wait_classes(text, name, edges, detailed):
-    _, timing, _ = trace_timing(text, name, detailed)
+    from pipewire_cycles import native_poll_timing
+
+    _, timing, spans = trace_timing(text, name, detailed)
+    lines = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
     for edge, (prior, _, _) in zip(edges[:detailed], timing, strict=True):
         wait = edge["wait_ns"]
         edge["wait_class"] = "U" if wait is None else "L" if wait*48000 >= prior*10**9 else "S"
+    if lines:
+        for i, (edge, (prior, _, _), span, line) in enumerate(
+                zip(edges[:detailed], timing, spans, lines, strict=True)):
+            poll = native_poll_timing(line, name, i, span)
+            edge["callback"] = callback_window(poll, prior)
 
 
 def rejection_tick(match, observed):
@@ -258,6 +281,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         for row in windows:
             edge = edges[row["gap"]]
             row["capture_bounds"] = capture_bounds(history, by_frame, edge, start, end, node, peer)
+            row["callback"] = edge.get("callback")
     deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
                   after=counts[-1]-counts[end])
     buckets = {}

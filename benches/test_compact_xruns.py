@@ -17,6 +17,27 @@ class CompactXruns(unittest.TestCase):
     def read(self):
         return compact.compare("system", "node", self.cycles, self.edges, 30, self.ranges)
 
+    def test_callback_uses_the_local_input_and_preserves_rounding_uncertainty(self):
+        text = """system gap buffer: 0 prior 128 frames held 5 ns, next dequeue 1000600 ns after return
+system gap handoff: 0 prior producer 0 ns consumer 1 ns, next held 1 ns producer 0 ns consumer 2 ns
+system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 1000500 ns, first callback 400 ns, callback relative to cycle 1700000 to 1700002 ns, input after first 1000000 ns"""
+        def read(value):
+            edges = [dict(wait_ns=0), dict(wait_class="L")]
+            compact.wait_classes(value, "system", edges, 1)
+            self.assertEqual(edges[0]["wait_class"], "S")
+            self.assertNotIn("callback", edges[1])
+            return edges[0].get("callback")
+        self.assertEqual(read(text), dict(from_cycle_ns=[2689582, 2710420], after_first_ns=1000000,
+                                          to_dequeue_ns=100, prior_frames=128, period="reached"))
+        self.assertEqual(read(text.replace("1000000 ns", "0 ns"))["period"], "below")
+        self.assertEqual(read(text.replace("1000000 ns", "966667 ns"))["period"], "uncertain")
+        self.assertIsNone(read(text.replace("1000000 ns", "unavailable")))
+        self.assertIsNone(read(text.split("system gap poll:")[0]))
+        for bad in (text.replace("1000000 ns", "1000101 ns"), text.replace("poll: 0", "poll: 1"),
+                    text.replace("1700000 to", "1800000 to"), text+"\n"+text.splitlines()[-1]):
+            with self.assertRaises(ValueError):
+                read(bad)
+
     def test_shared_increments_and_ambiguous_losses_never_double_count(self):
         result = self.read()
         self.assertEqual(result["increments"], dict(interval_only=1, shared=1, following_only=2, remainder=0))
