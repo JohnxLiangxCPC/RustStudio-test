@@ -84,6 +84,10 @@ def one_packet(report, records, timeline, lower, upper, text, *, encoder_rows=No
             result[name] = window(left)
         return result
 
+    coverage = None
+    if "numbered_period" in report and report.get("period_workers", {}).get("status") == "observed":
+        from fixture_intact import Coverage, compare as compare_intact
+        coverage = Coverage(report, tracks, text)
     results = []
     for loss in report["aac_losses"]:
         if any(len(loss["inputs"].get(n, [])) != 1 for n in NAMES):
@@ -125,4 +129,6 @@ def one_packet(report, records, timeline, lower, upper, text, *, encoder_rows=No
                      xruns=delta(i, i+2), returning=delta(i+1, i+2),
                      following=delta(i+2, i+3) if clear and regular(i+2, i+3, period) else None,
                      driver=driver, whole=whole, **sides, change=compare(whole, **sides))
+        if coverage is not None and period == coverage.period:
+            entry["intact"] = compare_intact(coverage, entry, i, regular, delta, sample)
     return results
