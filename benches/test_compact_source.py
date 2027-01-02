@@ -63,12 +63,39 @@ system channel failure: 1 128 0 0 - 128 0 0 - 0 0
 system channel failure: 3 0 0 1 - 0 0 1 - 128 0"""
         sizes = dict(packets=7, min_frames=128, max_frames=128)
         edges = [dict(packet_index=i, frames=128) for i in range(1, 6)]
+        text += "".join(f"\nsystem gap native: {i} packet {i+1} driver 256, available 0 to 0, "
+                        "discontinuity false to false, reasons none to none, empty none" for i in range(5))
         report = source.attach(text, sizes, dict(events={}, rejected=set(), gaps=edges))
         self.assertEqual(report["unverified"], dict(both_zero=1, discontinuous=1))
         self.assertEqual([e.get("source_channels") for e in edges],
                          [("verified", "both_zero"), ("both_zero", "verified"),
                           ("verified", "discontinuous"), ("discontinuous", "verified"), None])
         self.assertEqual([e["source_step"] for e in edges], ["unknown"]*4+["continuous"])
+
+    def test_zero_run_stops_at_rejection_next_gap_or_unverified_delivery(self):
+        def line(i, p, marked=False):
+            end = ("true, reasons none to empty_sized, empty 1 chunks 128 frames at 0"
+                   if marked else "false, reasons none to none, empty none")
+            return f"system gap native: {i} packet {p} driver 256, available 0 to 0, discontinuity false to "+end
+        positions = [1, 4, 5, 8, 11, 13]
+        track = dict(gaps=[dict(packet_index=p, frames=128) for p in positions], rejected={6, 11})
+        text = "\n".join(line(i, p, i == 0) for i, p in enumerate(positions))
+        bad = {p: "both_zero" for p in positions+[2, 6]}
+        bad[9] = "invalid"
+        rows = source.zero_returns(text, track, 14, bad)
+        self.assertEqual(rows[0], dict(empty="sized", following="verified", returns=1, packets=2, longest=2))
+        self.assertEqual([r["following"] for r in rows[1:]], ["gap", "rejected", "unverified", "end"])
+        self.assertEqual(sum(r["packets"] for r in rows), 6)
+        for malformed in [text.replace("0 packet 1 ", "0 packet 2 "), text.replace("empty_sized", "pause")]:
+            with self.assertRaises(ValueError):
+                source.zero_returns(malformed, track, 14, bad)
+
+    def test_no_native_flags_in_the_tail_means_unavailable(self):
+        text = "\n".join(f"system gap native: {i} packet {i+1} driver 256, available 0 to 0, "
+                         "discontinuity false to false, reasons none to none, empty none" for i in range(64))
+        track = dict(gaps=[dict(packet_index=p, frames=128) for p in range(1, 66)], rejected=set())
+        rows = source.zero_returns(text, track, 67, {65: "both_zero"})
+        self.assertEqual(rows, [dict(empty="unavailable", following="verified", returns=1, packets=1, longest=1)])
 
     def test_incomplete_labels_keep_the_profiler_and_still_fail_the_take(self):
         text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted
