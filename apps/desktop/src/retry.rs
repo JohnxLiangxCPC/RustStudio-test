@@ -430,6 +430,8 @@ pub(super) fn cursor_private(ctx: &egui::Context, desktop: &mut Desktop, include
 pub(super) fn slice_private(ctx: &egui::Context, desktop: &mut Desktop) {
     use std::time::{Duration, Instant};
 
+    let hold = desktop.recorder.hold_period;
+    let latency = desktop.recorder.audio_latency();
     click_text(ctx, desktop, "Short audio time slice (experimental)");
     assert!(desktop.recorder.short_audio_slice);
     desktop.select_source();
@@ -446,6 +448,8 @@ pub(super) fn slice_private(ctx: &egui::Context, desktop: &mut Desktop) {
     click_text(ctx, desktop, "Preview with default time slice");
     let control = desktop.recorder.control().unwrap();
     assert!(!control.short_audio_slice());
+    assert_eq!(control.linux_quantum_lock(), hold);
+    assert_eq!(control.audio_latency(), latency);
     assert!(control.waiting() && desktop.recording_action().is_none());
     assert!(!desktop.recorder.slice_failure && !desktop.recorder.short_audio_slice);
     println!("Lite restarted preview with inherited scheduling.");

@@ -58,6 +58,12 @@ class PlayerReturn(TestCase):
             with self.assertRaisesRegex(ValueError, "preroll requires"):
                 run(None, None, 512, 128, preroll=True, **flags)
 
+    def test_scheduling_retry_requires_explicit_lock_order(self):
+        for flags in (dict(retry_slice=True), dict(hold_second=True, retry_slice=True),
+                      dict(retry_slice=1, order="on-first")):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "scheduling retry"):
+                run(None, None, 512, 128, **flags)
+
     def test_only_shorter_player_requests(self):
         with self.assertRaisesRegex(ValueError, "second period setting"):
             run(None, None, 512, 128, hold_second=1)

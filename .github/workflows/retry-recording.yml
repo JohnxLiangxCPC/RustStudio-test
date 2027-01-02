@@ -1,7 +1,7 @@
-name: Verify both live Lite workers inherit normal scheduling after retry
+name: Keep the selected period lock through a real audio scheduling retry
 on:
   push:
-    branches: [probe/verify-retry-workers-1257-20270102]
+    branches: [probe/steady-retry-1258-20270102]
 permissions:
   contents: read
 env:
@@ -75,23 +75,24 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_compare import run
-          import os
+          from lite_player_return import run
           errors=0
-          for n in (128,256,512):
+          for n in ("on-first","off-first"):
               try:
-                  row=run(Path("/lite"),Path("/portal"),n,retry_slice=True)
+                  row=run(Path("/lite"),Path("/portal"),512,128,order=n,retry_slice=True)
                   assert len(row["slices"])==2
                   assert all(v["leader_ns"]==v["worker_ns"]>500000 for v in row["slices"])
+                  locked=[n=="on-first",n=="off-first"]
+                  assert [len(v) for v in row["owners"]]==[2*int(x) for x in locked]+[0]
                   result=[]
-                  for t in row["takes"]:
+                  for t,held in zip(row["takes"],locked,strict=True):
                       d=t["decoded"]
-                      assert t["packets"]==[str(n)]*2
-                      assert d["segments"]==2
-                      result.append([d["pictures"],t["holes"],t["rejected_repeats"],t["recording_worker"]])
-                  assert len(result)==2 and any(result[0][1])
-                  assert (sum(result[0][1][:2])-result[0][1][2])*result[1][0]!=(sum(result[1][1][:2])-result[1][1][2])*result[0][0]
-                  print("::notice::pair",n,row["slices"][0]["leader_ns"],json.dumps([e[:3] for e in result]),flush=True)
+                      assert t["steady_requested"]==held
+                      changed=[v["middle_packets"] for v in t["lengths"]]
+                      assert all((x==0)==held for x in changed)
+                      assert d["segments"]==5
+                      result.append([d["pictures"],changed,t["holes"],t["rejected_repeats"]])
+                  print("::notice::pair",n,row["load_frames"],row["slices"][0]["leader_ns"],json.dumps(result),flush=True)
               except Exception as exc:
                   errors+=1
                   print("::error::pair",n,type(exc).__name__,str(exc)[:140],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
