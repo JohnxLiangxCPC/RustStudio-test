@@ -62,6 +62,32 @@ class SliceSummary(TestCase):
                                              cpu_ns=570_000_000, wait_ns=0, slices=300))
         return self.rows
 
+    def test_flat_shared_frames_keep_source_driver_and_callback_evidence_separate(self):
+        from capture_slice_report import flat_evidence
+
+        steps = dict(normal=2, wide=1, repeated=1, rounded=0, short=0, xruns=None)
+        callbacks = dict(system="below", microphone="reached")
+        row = dict(same_ticks=True, driver=steps, callbacks=callbacks)
+        self.assertEqual(flat_evidence(row), dict(driver="repeat_wide", callbacks="one",
+                                                   driver_xruns="unknown", source="unknown"))
+        steps.update(repeated=0, xruns=1)
+        callbacks.update(system="uncertain")
+        self.assertEqual(flat_evidence(row)["driver"], "wide")
+        self.assertEqual(flat_evidence(row)["driver_xruns"], "rise")
+        self.assertEqual(flat_evidence(row)["callbacks"], "unknown")
+        for skip, bounds, state in ((None, None, "unknown"), (0, [0, 0], "continuous"),
+                                    (128, [0, 0], "covered"), (128, [0, 128], "possible"),
+                                    (256, [1, 128], "absent")):
+            source = dict(skipped=skip, absent=bounds)
+            self.assertEqual(flat_evidence(dict(source=source))["source"], state)
+        for bad in (dict(same_ticks=False), dict(driver=None), dict(callbacks=None),
+                    dict(driver=dict(steps, wide=-1)), dict(driver=dict(steps, xruns=True)),
+                    dict(callbacks=dict(callbacks, system="wrong")),
+                    dict(source=dict(skipped=1, absent=[0, 2])), dict(source=dict(skipped=1, absent=None)),
+                    dict(source=dict(skipped=True, absent=[0, 1]))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                flat_evidence({**row, **bad})
+
     def test_compact_positions_keep_shared_ambiguous_and_boundary_frames(self):
         from copy import deepcopy
         from capture_slice_report import compact_positions
@@ -76,11 +102,15 @@ class SliceSummary(TestCase):
 
         groups = [group(5, "flat", "flat"), group(10, "unknown", "rise"), group(16, "possible", "flat")]
         groups[-1]["mix_positions"] = dict(worker=15, boundary=1)
+        groups[0]["source"] = dict(skipped=128, absent=[12, 128])
         take = dict(capture=dict(system=32, microphone=33, both=31, missing=34), compact_shared=groups,
                     compact_xruns=dict(system=track(31), microphone=track(32)))
         result = compact_positions(take)
         self.assertEqual(result["missing_worker"], 33)
         self.assertEqual(result["shared_boundary"], 1)
+        self.assertEqual(result["flat_source_absent"], 5)
+        self.assertEqual(result["flat_driver_unknown"], 5)
+        self.assertNotIn("flat_source_unknown", result)
         self.assertEqual([result["shared_worker_gap_"+k] for k in ("flat", "rise", "uncertain")], [5, 10, 15])
         for bad in ({"worker": 14, "boundary": 2}, {"worker": 16, "boundary": -1},
                     {"unanchored": 15, "boundary": 1}, {"other": 15, "boundary": 1},

@@ -32,6 +32,44 @@ def counter_bounds(schedule):
     return {k: schedule[k] for k in ("inner_ns", "outer_ns", "wait_ns", "cpu_ns", "slices")}
 
 
+def flat_evidence(row):
+    """Classify a shared gap with flat endpoint counters on both inputs."""
+    evidence = dict(source="unknown", driver="unknown", callbacks="unknown", driver_xruns="unknown")
+    source = row.get("source")
+    if source is not None:
+        skip, absent = source["skipped"], source["absent"]
+        if skip is not None or absent is not None:
+            if (type(skip) is not int or not isinstance(absent, (list, tuple)) or len(absent) != 2
+                    or any(type(n) is not int for n in absent) or not 0 <= absent[0] <= absent[1] <= skip):
+                raise ValueError("invalid source coverage bounds")
+            # A skip can be filled by another accepted packet. Attribute
+            # mix frames to the bracket, never sum overlapping source spans.
+            evidence["source"] = ("continuous" if not skip else "absent" if absent[0]
+                                  else "possible" if absent[1] else "covered")
+    if "driver" not in row and "callbacks" not in row:
+        return evidence
+    steps, callbacks = row.get("driver"), row.get("callbacks")
+    kinds = ("normal", "wide", "repeated", "rounded", "short")
+    if (row.get("same_ticks") is not True or not isinstance(steps, dict)
+            or set(steps) != {*kinds, "xruns"} or not isinstance(callbacks, dict)
+            or set(callbacks) != {"system", "microphone"}):
+        raise ValueError("incomplete shared clock evidence")
+    check_counts({k: v for k, v in steps.items() if k != "xruns" or v is not None})
+    if not any(steps[k] for k in kinds):
+        raise ValueError("empty shared driver window")
+    if steps["xruns"] is not None:
+        evidence["driver_xruns"] = "rise" if steps["xruns"] else "flat"
+    evidence["driver"] = ("repeat_wide" if steps["repeated"] and steps["wide"]
+                          else "repeat" if steps["repeated"] else "wide" if steps["wide"]
+                          else "other" if steps["rounded"] or steps["short"] else "normal")
+    values = list(callbacks.values())
+    if any(v not in (None, "uncertain", "below", "reached") for v in values):
+        raise ValueError("invalid shared callback period")
+    if None not in values and "uncertain" not in values:
+        evidence["callbacks"] = ("neither", "one", "both")[values.count("reached")]
+    return evidence
+
+
 def compact_positions(take):
     """Count each mix frame once, even when the two gap clocks cannot be paired."""
     names = ("system", "microphone")
@@ -43,6 +81,7 @@ def compact_positions(take):
     if not all(isinstance(item.get("mix_positions"), dict) for item in tracks+groups):
         raise ValueError("incomplete mix position evidence")
     common = Counter()
+    evidence = Counter()
     endpoints = dict.fromkeys(("flat", "rise", "uncertain"), 0)
     for row in groups:
         split = row["mix_positions"]
@@ -57,7 +96,11 @@ def compact_positions(take):
         # These observations cover the raw gap endpoints. They need not
         # be wholly inside the sample where a missing mix frame falls.
         category = "rise" if "rise" in changes else "flat" if changes == ["flat"]*2 else "uncertain"
-        endpoints[category] += split.get("worker", 0)
+        frames = split.get("worker", 0)
+        endpoints[category] += frames
+        if category == "flat" and frames:
+            for field, state in flat_evidence(row).items():
+                evidence[f"flat_{field}_{state}"] += frames
 
     totals = Counter()
     for name, track in zip(names, tracks, strict=True):
@@ -76,6 +119,7 @@ def compact_positions(take):
         if loss != take["capture"][name]:
             raise ValueError("mix positions do not cover input")
     result = {"shared_worker_gap_"+k: n for k, n in endpoints.items()}
+    result.update(evidence)
     for phase in phases:
         result["missing_"+phase] = totals[phase]-common[phase]
         result["shared_"+phase] = common[phase]
