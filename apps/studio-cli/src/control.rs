@@ -13,7 +13,7 @@ mod interrupted_mix;
 mod interval_loss;
 pub(crate) use interval_loss::IntervalLoss;
 pub(crate) mod mix_returns;
-pub use interrupted_mix::InputGapPublication;
+pub use interrupted_mix::{InputGapPublication, incomplete_frames};
 mod pictures;
 #[cfg(any(windows, test))]
 mod windows_recovery;
@@ -335,8 +335,75 @@ struct Commands {
     attenuation: [AtomicU8; 2],
 }
 
+/// Consecutive complete 10 ms blocks before gain, in 48 kHz stereo frames.
+/// Silence and muted input count when every sample was available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewRun {
+    pub current: u64,
+    pub longest: u64,
+}
+
+/// Missing 48 kHz stereo frames before gain. Both inputs include the shared count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewGapCounts {
+    pub missing: [u64; 2],
+    pub both: u64,
+}
+
+/// First longest run of simultaneous missing frames. Offsets are relative
+/// to the start of the preview and the end is exclusive. The two rows
+/// classify the same positions at read time, in system and microphone order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSharedGap {
+    pub start: u64,
+    pub end: u64,
+    pub inputs: [studio_core::audio::GapBreakdown; 2],
+}
+
+/// One completed preview mix block. Per-source totals include shared loss.
+/// The recent windows and totals end on the same 48 kHz timeline position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewLoss {
+    pub through: u64,
+    pub missing: [u64; 2],
+    pub both: u64,
+    pub recent: [RecentLoss; 2],
+    pub complete: [PreviewRun; 2],
+    /// Blocks with both inputs available simultaneously, before gain.
+    pub joint: PreviewRun,
+    /// First longest pre-gain gap per input, as (start, exclusive end)
+    /// relative to the preview mix. Frozen with the corresponding totals.
+    pub longest_input: [Option<(u64, u64)>; 2],
+    pub longest_shared: Option<PreviewSharedGap>,
+    /// Frozen at the end of the first 300 blocks, independent of UI polling.
+    pub first_three_seconds: Option<PreviewGapCounts>,
+}
+
+impl PreviewLoss {
+    const FIRST_THREE_SECONDS: u64 = 300 * studio_core::audio::FRAMES as u64;
+
+    /// Split the live mix at three seconds, independent of when the signal
+    /// checks finish. Return no breakdown until both periods have samples.
+    pub fn split_at_three_seconds(&self) -> Option<[PreviewGapCounts; 2]> {
+        let initial = self.first_three_seconds?;
+        let remaining = self.through.checked_sub(Self::FIRST_THREE_SECONDS)?;
+        let later = PreviewGapCounts {
+            missing: [
+                self.missing[0].checked_sub(initial.missing[0])?,
+                self.missing[1].checked_sub(initial.missing[1])?,
+            ],
+            both: self.both.checked_sub(initial.both)?,
+        };
+        (remaining > 0
+            && incomplete_frames(initial.missing, initial.both)? <= Self::FIRST_THREE_SECONDS
+            && incomplete_frames(later.missing, later.both)? <= remaining)
+            .then_some([initial, later])
+    }
+}
+
 #[derive(Default)]
 struct Shared {
+    preview_loss: Mutex<PreviewLoss>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     trace_preview: bool,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -1430,6 +1497,61 @@ impl Control {
         }
     }
 
+    /// Nonblocking. The UI may keep its previous complete snapshot on contention.
+    pub fn preview_loss(&self) -> Option<PreviewLoss> {
+        if !self.waiting() {
+            return None;
+        }
+        self.0.preview_loss.try_lock().ok().map(|value| *value)
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn publish_preview_loss(
+        &self,
+        through: u64,
+        complete: [PreviewRun; 2],
+        joint: PreviewRun,
+        breakdown: [studio_core::audio::GapBreakdown; 2],
+        initial: &mut Option<PreviewGapCounts>,
+    ) {
+        // Freeze in mixer-owned storage even when the UI holds the slot
+        // during this exact block. A later publication carries it forward.
+        if through == PreviewLoss::FIRST_THREE_SECONDS && self.waiting() && initial.is_none() {
+            *initial = Some(PreviewGapCounts {
+                missing: self.missing_audio_frames(),
+                both: self.both_missing_frames(),
+            });
+        }
+        // Only the mixer updates these counters. Publish after both inputs
+        // and their intersection, never waiting for a reader or allocating.
+        if self.waiting()
+            && let Ok(mut value) = self.0.preview_loss.try_lock()
+        {
+            *value = PreviewLoss {
+                through,
+                missing: self.missing_audio_frames(),
+                both: self.both_missing_frames(),
+                recent: self.recent_audio_loss(),
+                complete,
+                joint,
+                longest_input: self
+                    .longest_audio_gaps()
+                    .map(|gap| gap.map(|range| (range.start, range.end))),
+                longest_shared: self.longest_shared_gap().map(|gap| PreviewSharedGap {
+                    start: gap.start,
+                    end: gap.end,
+                    inputs: breakdown,
+                }),
+                first_three_seconds: *initial,
+            };
+        }
+    }
+
     /// Pre-gain system and microphone losses in the last second of mixed
     /// audio. Read each endpoint's frame and interval counts atomically.
     pub fn recent_audio_loss(&self) -> [RecentLoss; 2] {
@@ -1781,6 +1903,9 @@ impl Control {
         }
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = None;
+        }
+        if let Ok(mut snapshot) = self.0.preview_loss.lock() {
+            *snapshot = PreviewLoss::default();
         }
         self.0.both_missing.store(0, Ordering::Relaxed);
         self.0.longest_shared_gap.store(0, Ordering::Relaxed);

@@ -78,7 +78,7 @@ pub enum PulseMode {
 pub use audio_probe::run_traced as probe_audio_traced;
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub use audio_probe::trace_pulses as trace_audio_pulses;
-pub use control::GapPackets;
+pub use control::{GapPackets, PreviewLoss, PreviewRun, PreviewGapCounts, PreviewSharedGap, incomplete_frames};
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub use control::{InputPacketLength, LinuxAudio};
 pub use control::{

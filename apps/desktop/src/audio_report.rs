@@ -1,5 +1,7 @@
 //! Copy audio measurements independently of paths and error messages.
 pub(super) mod comparison;
+#[cfg(test)]
+pub(crate) mod preview_clipboard;
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 pub(super) mod steady;
 
@@ -219,7 +221,316 @@ pub(super) fn audio_time(first: u64) -> String {
     )
 }
 
+use studio_recorder::incomplete_frames;
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+const PLAYER_BUFFER_HINT: &str = "Keep your recording source playing. Try a larger buffer in the player if available. This may increase playback latency.";
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_latency(report: &mut String, latency: studio_platform::linux::audio::AudioLatency) {
+    write!(
+        report,
+        "\nPipeWire latency request  ·  {} frames per input at 48 kHz",
+        latency as u32
+    )
+    .unwrap();
+}
+
+fn append_incomplete(report: &mut String, missing: [u64; 2], both: u64) -> Option<u64> {
+    let total = incomplete_frames(missing, both)?;
+    let [system, mic] = missing.map(|n| n - both);
+    write!(
+        report,
+        "\nIncomplete mix  ·  {total} stereo frames ({} ms)  ·  Missing from system only {system}, microphone only {mic}, both {both}",
+        total.div_ceil(48),
+    ).unwrap();
+    Some(total)
+}
+
+fn append_preview_shared_gap(report: &mut String, snapshot: &studio_recorder::PreviewLoss) {
+    let Some(gap) = snapshot.longest_shared else {
+        return;
+    };
+    let Some(length) = gap.end.checked_sub(gap.start) else {
+        return;
+    };
+    if length == 0
+        || length > snapshot.both
+        || gap.end > snapshot.through
+        || incomplete_frames(snapshot.missing, snapshot.both).is_none_or(|n| n > snapshot.through)
+        || gap.inputs.iter().any(|row| {
+            row.expired
+                .checked_add(row.holes)
+                .and_then(|n| n.checked_add(row.underrun))
+                != Some(length)
+        })
+    {
+        return;
+    }
+    write!(
+        report,
+        "\nLongest gap in both inputs  ·  {} ms at {}  ·  Frames [{}..{})",
+        length.div_ceil(48),
+        audio_time(gap.start),
+        gap.start,
+        gap.end
+    )
+    .unwrap();
+    for (name, row) in ["System audio", "Microphone"].into_iter().zip(gap.inputs) {
+        write!(report,
+            "\n{name} during this gap at read time  ·  Frames expired {}, {} missing inside the buffer, {} beyond the latest input",
+            row.expired, row.holes, row.underrun
+        ).unwrap();
+    }
+}
+
+fn preview_input_gap(snapshot: &studio_recorder::PreviewLoss, input: usize) -> Option<String> {
+    let (start, end) = snapshot.longest_input[input]?;
+    let frames = snapshot.missing[input];
+    if start >= end || end > snapshot.through || end - start > frames || frames > snapshot.through {
+        return None;
+    }
+    let name = ["System audio", "Microphone"][input];
+    Some(format!(
+        "{name}  ·  Longest gap  ·  {} ms at {}",
+        (end - start).div_ceil(48),
+        audio_time(start)
+    ))
+}
+
+fn joint_continuity(run: studio_recorder::PreviewRun) -> String {
+    format!(
+        "Both inputs complete (10 ms blocks)  ·  Current {}  ·  Longest {}",
+        audio_time(run.current),
+        audio_time(run.longest)
+    )
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn preview_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    let setting = if steady { "on" } else { "off" };
+    let mut text = format!("Keep audio period steady  ·  {setting} (preview request)");
+    let mut short = false;
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        if let Some(frames) = lengths[i].filter(|&n| n > 0) {
+            write!(
+                text,
+                "\n{name}  ·  Latest packet duration {:.2} ms",
+                frames as f64 / 48.0
+            )
+            .unwrap();
+            short |= missing[i] != 0 && frames < request as u64;
+        }
+    }
+    if short {
+        text.push_str("\nAn input with gaps had a shorter latest packet than requested. Packet sizes can change.");
+        if steady {
+            text.push_str(" Try pausing other low-latency playback before reopening preview.");
+        } else {
+            text.push_str(" Compare gaps with other low-latency playback paused.");
+        }
+        text.push('\n');
+        text.push_str(PLAYER_BUFFER_HINT);
+    }
+    text
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+pub(super) fn preview_hover_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    // Latest lengths may have changed since the gap. Avoid displaying
+    // a healthy peer's shorter packet beside the affected input's loss.
+    let affected = std::array::from_fn(|i| lengths[i].filter(|_| missing[i] > 0));
+    let periods = preview_periods(affected, missing, request, steady);
+    format!(
+        "Requested per input  ·  {} frames ({:.2} ms)\n{periods}",
+        request as u32,
+        f64::from(request as u32) / 48.0
+    )
+}
+
+#[derive(Clone, Copy)]
+enum PreviewState {
+    Live,
+    Cancelled,
+    Failed,
+}
+
 impl Desktop {
+    pub(super) fn offer_preview_gaps(&self, ui: &mut Ui) {
+        let Some(signal) = self.recorder.control() else {
+            if let Some(report) = &self.recorder.last_preview_report
+                && ui.small_button("Copy last preview gaps")
+                    .on_hover_text("Copy the last preview’s input measurements. They are cleared on the next selection.")
+                    .clicked()
+            {
+                ui.ctx().copy_text(report.clone());
+            }
+            return;
+        };
+        if self.recorder.preview_loss.missing == [0, 0]
+            || !signal.waiting()
+            || signal.stop_requested()
+        {
+            return;
+        }
+        if ui.small_button("Copy preview gaps")
+            .on_hover_ui(|ui| {
+                let snapshot = &self.recorder.preview_loss;
+                ui.label(joint_continuity(snapshot.joint));
+                for input in 0..2 {
+                    if let Some(text) = preview_input_gap(snapshot, input) {
+                        ui.label(text);
+                    }
+                }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                {
+                    let lengths = signal.input_packet_lengths();
+                    let periods = preview_hover_periods(
+                        lengths.map(|item| item.map(|v| v.latest)),
+                        snapshot.missing,
+                        signal.audio_latency(),
+                        signal.linux_quantum_lock(),
+                    );
+                    ui.add(eframe::egui::Label::new(periods).wrap());
+                    let history =
+                        steady::preview_history(lengths, snapshot.missing, snapshot.through);
+                    if !history.is_empty() {
+                        ui.add(eframe::egui::Label::new(history).wrap());
+                    }
+                }
+                ui.label("Copy pre-volume gaps without paths or device names. Muted and silent samples count as available.");
+            })
+            .clicked()
+        {
+            ui.ctx().copy_text(Self::preview_gap_report(
+                self.recorder.preview_loss,
+                signal,
+                PreviewState::Live,
+            ));
+        }
+    }
+
+    pub(super) fn last_preview_report(
+        snapshot: studio_recorder::PreviewLoss,
+        signal: &studio_recorder::Control,
+        result: &std::io::Result<studio_recorder::Outcome>,
+    ) -> Option<String> {
+        use studio_recorder::Outcome;
+        if !super::session::preview_only(signal) || snapshot.missing == [0, 0] {
+            return None;
+        }
+        let state = match result {
+            Ok(Outcome::Cancelled) => PreviewState::Cancelled,
+            Err(_) => PreviewState::Failed,
+            Ok(Outcome::Saved { .. }) => return None,
+        };
+        Some(Self::preview_gap_report(snapshot, signal, state))
+    }
+
+    fn preview_gap_report(
+        snapshot: studio_recorder::PreviewLoss,
+        _signal: &studio_recorder::Control,
+        state: PreviewState,
+    ) -> String {
+        let mut report = String::from("Preview input gaps (48 kHz stereo, before volume)\n");
+        report.push_str(match state {
+            PreviewState::Live => "Live snapshot. Recording starts with fresh counters.",
+            PreviewState::Cancelled => {
+                "Cancelled preview. Last available snapshot. No recording saved."
+            }
+            PreviewState::Failed => "Failed preview. Last available snapshot. No recording saved.",
+        });
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        {
+            append_latency(&mut report, _signal.audio_latency());
+            let lengths = _signal.input_packet_lengths();
+            let latest = lengths.map(|item| item.map(|v| v.latest));
+            writeln!(report, "\nLatest input  ·  {}", super::packet_label(latest)).unwrap();
+            report.push_str(&preview_periods(
+                latest,
+                snapshot.missing,
+                _signal.audio_latency(),
+                _signal.linux_quantum_lock(),
+            ));
+            let history = steady::preview_history(lengths, snapshot.missing, snapshot.through);
+            if !history.is_empty() {
+                report.push('\n');
+                report.push_str(&history);
+            }
+        }
+        write!(
+            report,
+            "\nPreview audio through {}",
+            audio_time(snapshot.through)
+        )
+        .unwrap();
+        append_incomplete(&mut report, snapshot.missing, snapshot.both);
+        if let Some(periods) = snapshot.split_at_three_seconds() {
+            for (label, period) in ["First 3 s", "After 3 s"].into_iter().zip(periods) {
+                let both = period.both;
+                let [system, mic] = period.missing.map(|frames| frames - both);
+                write!(
+                    report,
+                    "\n{label}  ·  Missing frames  ·  System only {system}, microphone only {mic}, both {both}"
+                )
+                .unwrap();
+            }
+        }
+        write!(report, "\n{}", joint_continuity(snapshot.joint)).unwrap();
+        let recent = snapshot.recent;
+        for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+            let frames = snapshot.missing[i];
+            write!(
+                report,
+                "\n{name}  ·  Missing frames  ·  {frames} ({} ms)",
+                frames.div_ceil(48)
+            )
+            .unwrap();
+            let loss = recent[i];
+            if loss.runs > 0 && u64::from(loss.frames) <= frames {
+                write!(
+                    report,
+                    "  ·  Recent gaps (up to 1 s)  ·  {} missing frame{} in {} gap{}",
+                    loss.frames,
+                    if loss.frames == 1 { "" } else { "s" },
+                    loss.runs,
+                    if loss.runs == 1 { "" } else { "s" }
+                )
+                .unwrap();
+            }
+            if let Some((start, end)) = snapshot.longest_input[i]
+                && let Some(text) = preview_input_gap(&snapshot, i)
+            {
+                write!(report, "\n{text}  ·  Frames [{start}..{end})").unwrap();
+            }
+            let run = snapshot.complete[i];
+            write!(
+                report,
+                "\n{name}  ·  Complete input (10 ms blocks)  ·  Current {}  ·  Longest {}",
+                audio_time(run.current),
+                audio_time(run.longest)
+            )
+            .unwrap();
+        }
+        let shared = snapshot.both;
+        write!(
+            report,
+            "\nFrames missing from both inputs  ·  {shared} ({} ms), included in both totals.",
+            shared.div_ceil(48)
+        )
+        .unwrap();
+        append_preview_shared_gap(&mut report, &snapshot);
+        report
+    }
+
     pub(super) fn offer_audio_report(&mut self, ui: &mut Ui) {
         let take = &self.recorder;
         let Some(files) = take.saved_files() else {

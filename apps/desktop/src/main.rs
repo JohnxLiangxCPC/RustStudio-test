@@ -3,6 +3,11 @@
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 mod aac_preroll;
 mod audio_report;
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn packet_label(frames: [Option<u64>; 2]) -> String {
+    let [system, mic] = frames.map(|n| n.map_or_else(|| "—".to_owned(), |value| value.to_string()));
+    format!("Packet frames  ·  System {system}  ·  Mic {mic}")
+}
 mod encoder;
 mod folder;
 mod fonts;

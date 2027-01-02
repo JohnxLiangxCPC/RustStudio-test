@@ -2183,6 +2183,9 @@ pub mod host_mix;
 ))]
 #[derive(Default)]
 struct Levels {
+    preview_runs: [crate::PreviewRun; 2],
+    preview_joint: crate::PreviewRun,
+    preview_initial: Option<crate::PreviewGapCounts>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     tones: Option<Box<private_tones::Trace>>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -2302,6 +2305,15 @@ impl Levels {
             let count = coverage.received();
             let recent = self.windows[i].observe(&coverage);
             self.control.record_recent_loss(i, recent, end);
+            if self.control.waiting() {
+                let run = &mut self.preview_runs[i];
+                run.current = if count == FRAMES {
+                    run.current + FRAMES as u64
+                } else {
+                    0
+                };
+                run.longest = run.longest.max(run.current);
+            }
             self.control
                 .audio_coverage(i, count, origin, &buffer.gaps());
             if let Some(system) = &system {
@@ -2414,6 +2426,23 @@ impl Levels {
             .iter()
             .fold(0.0_f32, |p, s| p.max(s.abs()));
         self.control.meter_master(peak);
+        // Current tails share an end, but each input may have reached its
+        // longest run at a different time. Keep the maximum on the mixer so
+        // a missed publication cannot hide a short-lived joint run.
+        if self.control.waiting() {
+            let current = self.preview_runs[0]
+                .current
+                .min(self.preview_runs[1].current);
+            self.preview_joint.current = current;
+            self.preview_joint.longest = self.preview_joint.longest.max(current);
+            self.control.publish_preview_loss(
+                end,
+                self.preview_runs,
+                self.preview_joint,
+                self.shared.longest_breakdown(),
+                &mut self.preview_initial,
+            );
+        }
         self.master = self.master.max(peak.min(1.0));
         Ok(mix)
     }

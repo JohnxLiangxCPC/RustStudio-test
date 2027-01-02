@@ -10,6 +10,7 @@ pub(crate) fn preview_history(
 ) -> String {
     use std::fmt::Write;
     let mut text = String::new();
+    let mut changed = false;
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let Some(size) = lengths[i].filter(|v| v.latest > 0) else {
             continue;
@@ -20,11 +21,15 @@ pub(crate) fn preview_history(
         let status = if size.fixed {
             "Fixed packet size so far"
         } else {
+            changed = true;
             "Packet size changed, latest"
         };
         writeln!(text, "{name}  ·  {status} {} frames", size.latest).unwrap();
     }
     text.pop();
+    if changed {
+        text.push_str("\nThe latest packet size may differ from the size at the gap.");
+    }
     text
 }
 
@@ -133,11 +138,15 @@ mod tests {
         let lengths = [size(128, false), size(128, true)];
         let system = "System audio  ·  Packet size changed, latest 128 frames";
         let mic = "Microphone  ·  Fixed packet size so far 128 frames";
-        assert_eq!(preview_history(lengths, [1, 0], 480), system);
+        let note = "The latest packet size may differ from the size at the gap.";
+        assert_eq!(
+            preview_history(lengths, [1, 0], 480),
+            format!("{system}\n{note}")
+        );
         assert_eq!(preview_history(lengths, [481, 1], 480), mic);
         assert_eq!(
             preview_history(lengths, [1, 480], 480),
-            format!("{system}\n{mic}")
+            format!("{system}\n{mic}\n{note}")
         );
         assert!(preview_history(lengths, [1, 1], 0).is_empty());
         assert!(preview_history([None, size(0, true)], [1, 1], 480).is_empty());

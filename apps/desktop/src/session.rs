@@ -83,6 +83,8 @@ pub struct FailedTake {
 
 #[derive(Default)]
 pub struct Recorder {
+    pub(super) preview_loss: studio_recorder::PreviewLoss,
+    pub(super) last_preview_report: Option<String>,
     #[cfg(any(
         windows,
         all(target_os = "linux", feature = "linux-recording"),
@@ -175,8 +177,14 @@ pub struct Recorder {
     pub(super) saved_clipping: Option<studio_core::audio::Clipping>,
 }
 
+pub(super) fn preview_only(signal: &Control) -> bool {
+    signal.waiting() && signal.frames() == 0 && signal.completed_segments() == 0
+}
+
 impl Recorder {
     fn clear_audio_report(&mut self) {
+        self.last_preview_report = None;
+        self.preview_loss = Default::default();
         self.saved_clipping = None;
         self.missing = [0; 2];
         self.both_missing = 0;
@@ -581,11 +589,20 @@ impl Recorder {
         // if another segment finishes midway through painting this frame.
         job.published = job.control.completed_segments();
         self.frames = job.control.frames();
-        (self.missing, self.both_missing) = if job.control.waiting() || self.frames > 0 {
-            audio_loss(&job.control)
+        (self.missing, self.both_missing) = if job.control.waiting() {
+            // Keep the last complete block if publication overlaps this UI frame.
+            if let Some(snapshot) = job.control.preview_loss() {
+                self.preview_loss = snapshot;
+            }
+            (self.preview_loss.missing, self.preview_loss.both)
         } else {
-            // The worker may still be discarding preview history.
-            Default::default()
+            self.preview_loss = Default::default();
+            if self.frames > 0 {
+                audio_loss(&job.control)
+            } else {
+                // The worker may still be discarding preview history.
+                Default::default()
+            }
         };
         if self.frames > 0 {
             self.outputs.ready(job.token);
@@ -593,6 +610,7 @@ impl Recorder {
         if !job.worker.is_finished() {
             return None;
         }
+        self.preview_loss = Default::default();
         let job = self.job.take().unwrap();
         self.outputs.stop(Output::Recording);
         let result = job.worker.join().unwrap_or_else(|_| {
@@ -645,6 +663,10 @@ impl Recorder {
             super::audio_report::comparison::Comparison::save(self, &job.control);
         } else {
             self.clear_audio_report();
+            // Read one coherent snapshot after joining, never the last UI poll.
+            self.last_preview_report = job.control.preview_loss().and_then(|snapshot| {
+                super::Desktop::last_preview_report(snapshot, &job.control, &result)
+            });
         }
         self.outputs.finished(
             job.token,
