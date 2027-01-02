@@ -200,6 +200,22 @@ class MinuteTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         hd.trial(None, None, None, None, {}, capture_slice=mode, **(settings | bad))
 
+    def test_numbered_compact_xruns_compare_only_stable_startup_slices(self):
+        settings = dict(compact_xruns=True, numbered_returns=True, player_frames=128, extra_encoder=True,
+                        expect_first="system", encoder_nice=0)
+        with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+            for mode in ("inherited", "native"):
+                options = dict(settings, capture_slice=mode)
+                with self.assertRaisesRegex(RuntimeError, "start trial"):
+                    hd.trial(None, None, None, None, {}, **options)
+                for bad in (dict(capture_slice="short"), dict(capture_slice="100us"), dict(encoder_fps=24),
+                            dict(encoder_batch=True), dict(extra_encoder=False), dict(encoder_nice=10),
+                            dict(expect_first="microphone"), dict(player_frames=256), dict(numbered_returns=False),
+                            dict(recorder_lock=True), dict(player_pause_ms=10), dict(no_profiler=True),
+                            dict(compact_xruns=False, compact_gap_tail=True)):
+                    with self.subTest(mode=mode, bad=bad), self.assertRaises(ValueError):
+                        hd.trial(None, None, None, None, {}, **(options | bad))
+
     def test_cycle_only_slice_control_needs_matched_workload(self):
         settings = dict(trace_cycles=True, extra_encoder=True, encoder_nice=0, player_frames=128,
                         expect_first="system")

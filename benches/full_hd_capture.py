@@ -289,13 +289,17 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           rejoin_check=None, compact_gap_tail=False, compact_xruns=False):
     from cut_pressure import Load
     from native_priority import recorder_error
+    compact_slice = (compact_xruns and numbered_returns and player_frames == 128
+                     and expect_first == "system" and encoder_fps == 30 and player_pause_ms is None)
     if compact_xruns:
         if no_profiler or compact_gap_tail:
             raise ValueError("choose one compact recording mode")
         compact_gap_tail = True
     if compact_gap_tail:
-        if packet_clocks_only or capture_slice is not None or player_frames not in (128, 256, 512):
+        if packet_clocks_only or player_frames not in (128, 256, 512):
             raise ValueError("compact gaps need one explicit player and a separate recorder-only trial")
+        if capture_slice is not None and not compact_slice:
+            raise ValueError("compact slices need uninterrupted numbered 128-frame xrun capture")
         packet_clocks_only = True
     if packet_clocks_only:
         if no_gap_trace or capture_slice not in (None, "inherited", "native"):
@@ -366,11 +370,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                                       or (capture_slice == "100us" and not cycle_control)
                                       or (capture_slice == "native" and paired_workers
                                           and not (aac_edits and decode_audio_gaps))
-                                      or not (paired_workers or no_profiler or cycle_control)
+                                      or not (paired_workers or no_profiler or cycle_control or compact_slice)
                                       or not extra_encoder or encoder_nice != 0 or encoder_batch
                                       or server_pause_ms is not None or reference_pause
                                       or recorder_nice is not None or temporary_player is not None):
-        raise ValueError("slice comparison needs a normal nice 0 encoder and paired, cycle-only or unprofiled capture")
+        raise ValueError("slice comparison needs a normal nice 0 encoder and paired, cycle-only, compact or unprofiled capture")
     if player_pause_ms is not None:
         if (type(player_pause_ms) is not int or not 1 <= player_pause_ms <= 100
                 or player_frames != 128 or server_pause_ms is not None
@@ -1237,7 +1241,7 @@ if __name__ == "__main__":
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
     parser.add_argument("--compact-xruns", action="store_true",
-                        help="compare private gaps with scheduled PipeWire follower counter changes")
+                        help="compare gaps with follower counters, optionally with a startup slice on numbered 128-frame playback")
     parser.add_argument("--compact-gap-tail", action="store_true",
                         help="check private gap positions and wait classes without detailed packet clocks")
     parser.add_argument("--packet-clocks-only", action="store_true",
