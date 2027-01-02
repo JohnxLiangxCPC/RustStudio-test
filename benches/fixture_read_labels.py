@@ -1,0 +1,106 @@
+"""Compare rejected source labels with exact system reads across the recorded minute."""
+from bisect import bisect_right
+from collections import Counter
+import re
+
+from fixture_admission import labelled_blocks
+from fixture_cadence import PACKET, RATE
+from numbered_returns import FRAMES
+
+
+def parse(text, frames, gaps):
+    rows = [line for line in text.splitlines() if line.startswith("system pre-gain ")]
+    header = re.fullmatch(r"system pre-gain labels: (\d+) runs, 0 frames omitted", rows[0] if rows else "")
+    if not header or not 0 < int(header[1]) == len(rows)-1 <= 1024:
+        raise ValueError("incomplete pre-gain label trace")
+    runs = []
+    start = 0
+    for line in rows[1:]:
+        row = re.fullmatch(r"system pre-gain run: ([1-9]\d*) (\d+|unknown|missing|zero)", line)
+        if not row:
+            raise ValueError("invalid pre-gain run")
+        end = start + int(row[1])
+        label = int(row[2]) if row[2].isdigit() else row[2]
+        if end > frames or type(label) is int and label+end-start > FRAMES:
+            raise ValueError("pre-gain run out of range")
+        if runs:
+            a, b, prior = runs[-1]
+            if (prior+b-a if type(prior) is int else prior) == label:
+                raise ValueError("non-maximal pre-gain run")
+        runs.append((start, end, label))
+        start = end
+    if start != frames:
+        raise ValueError("incomplete pre-gain reads")
+    missing = [(a, b) for a, b, label in runs if label == "missing"]
+    if missing != [(g["start"], g["end"]) for g in gaps]:
+        raise ValueError("pre-gain runs disagree with loss positions")
+    for g in gaps:
+        for pos, side in ((g["start"]-1, "before"), (g["end"], "after")):
+            value = at(runs, pos)
+            if (value if type(value) is int else None) != g[side]:
+                raise ValueError("pre-gain loss boundary moved")
+    return runs
+
+
+def at(runs, pos):
+    if not 0 <= pos < runs[-1][1]:
+        return "outside"
+    start, _, first = runs[bisect_right(runs, pos, key=lambda run: run[0])-1]
+    return first+pos-start if type(first) is int else first
+
+
+def matching(runs, source):
+    """Separate distinct matching labels from their repeated occurrences."""
+    if type(source) is not int:
+        return None
+    found = set()
+    count = 0
+    for a, b, value in runs:
+        if type(value) is int:
+            common = range(max(source, value), min(source+PACKET, value+b-a))
+            count += len(common)
+            found.update(common)
+    return dict(distinct=len(found), occurrences=count)
+
+
+def compare(runs, blocks, trace):
+    if trace["omitted"]:
+        raise ValueError("truncated rejection inventory")
+    refused = {row["packet"] for row in trace["rows"]}
+    if len(refused) != len(trace["rows"]) or len(refused) > 64:
+        raise ValueError("invalid rejection inventory")
+    accepted = [(0, PACKET, label) for i, label in enumerate(blocks) if i not in refused]
+    results = []
+    for row in trace["rows"]:
+        p, start = row["packet"], row["start"]
+        if not 0 <= p < len(blocks) or row["frames"] != PACKET:
+            raise ValueError("invalid refused block")
+        first = blocks[p]
+        prior = blocks[p-1] if p else None
+        after = blocks[p+1] if p+1 < len(blocks) else None
+        values = [at(runs, start+i) for i in range(PACKET)]
+        counts = Counter("labelled" if type(value) is int else value for value in values)
+        if counts["missing"] != row["mix_overlap"]:
+            raise ValueError("pre-gain rejection coverage changed")
+
+        def aligned(label):
+            if type(label) is not int:
+                return None
+            return sum(value == label+i for i, value in enumerate(values))
+
+        results.append(dict(packet=p, start=start, raw=[prior, first, after], positions=dict(counts),
+                            aligned=aligned(first), aligned_prior=aligned(prior),
+                            around=[at(runs, start+d) for d in (-1, 0, PACKET-1, PACKET)],
+                            in_mix=matching(runs, first), in_accepted=matching(accepted, first)))
+    return results
+
+
+def capture(text, take):
+    runs = parse(text, RATE*60, take["source_blocks"]["mix"])
+    counts = Counter()
+    for a, b, value in runs:
+        counts["labelled" if type(value) is int else value] += b-a
+    if counts["missing"] != take["capture"]["system"]:
+        raise ValueError("pre-gain totals differ from capture")
+    checks = compare(runs, labelled_blocks(take), take["rejections"]["system"])
+    return dict(runs=len(runs), totals=dict(counts), refused=checks)
