@@ -227,6 +227,38 @@ def comparison(pulses, seconds, frames):
     return dict(verified, peak_change_frames=pulse_excursion(verified)["frames"])
 
 
+def saved_mixer_ranges(report, mixed):
+    traces, inputs = {}, {}
+    for name in INPUTS:
+        if "mix_losses" not in report[name]:
+            continue
+        trace = report[name]["mix_losses"]
+        if type(trace["complete"]) is not bool:
+            raise ValueError("invalid mixer trace status")
+        traces[name] = trace
+        if not trace["complete"]:
+            if trace.get("spans"):
+                raise ValueError("unexpected partial mixer ranges")
+            continue
+        rows = trace["spans"]
+        if not isinstance(rows, list) or len(rows) > 768:
+            raise ValueError("invalid saved mixer ranges")
+        previous = 0
+        inputs[name] = []
+        for row in rows:
+            start = integer(row, "start")
+            end = start + integer(row, "frames", 1)
+            if not previous <= start < end <= mixed:
+                raise ValueError("invalid saved mixer range")
+            inputs[name].append((start, end))
+            previous = end
+        if sum(b-a for a, b in inputs[name]) != report[name]["missing"]:
+            raise ValueError("inconsistent saved mixer loss")
+    if len(traces) == 1:
+        raise ValueError("incomplete dual-input mixer traces")
+    return traces, inputs
+
+
 def drift_windows(report, summary):
     """Rebuild drift windows from numeric observations only, without copying saved estimates."""
     from pulse_pairs import checked_trace, pulse_windows, trace_seconds
@@ -239,6 +271,7 @@ def drift_windows(report, summary):
     positions = [(integer(row, "system"), integer(row, "microphone")) for row in pairs]
     counts = [(integer(row, "system"), integer(row, "microphone")) for row in seconds]
     shared = [integer(row, "both") for row in seconds] if any("both" in row for row in seconds) else None
+    saved_mixer_ranges(report, report["mixed_frames"])
     trace = checked_trace(report, positions, counts, shared)
     return pulse_windows(trace, report["mixed_frames"])
 
@@ -277,32 +310,7 @@ def interruption_summary(report, mixed, either, shared):
             raise ValueError("invalid stable return zeros")
         result["return_zeros"] = [pair.copy() for pair in zeros]
 
-    traces, inputs = {}, {}
-    for name in INPUTS:
-        if "mix_losses" not in report[name]:
-            continue
-        trace = report[name]["mix_losses"]
-        if type(trace["complete"]) is not bool:
-            raise ValueError("invalid mixer trace status")
-        traces[name] = trace
-        if not trace["complete"]:
-            continue
-        rows = trace["spans"]
-        if not isinstance(rows, list) or len(rows) > 768:
-            raise ValueError("invalid saved mixer ranges")
-        previous = 0
-        inputs[name] = []
-        for row in rows:
-            start = integer(row, "start")
-            end = start + integer(row, "frames", 1)
-            if not previous <= start < end <= mixed:
-                raise ValueError("invalid saved mixer range")
-            inputs[name].append((start, end))
-            previous = end
-        if sum(b-a for a, b in inputs[name]) != report[name]["missing"]:
-            raise ValueError("inconsistent saved mixer loss")
-    if len(traces) == 1:
-        raise ValueError("incomplete dual-input mixer traces")
+    traces, inputs = saved_mixer_ranges(report, mixed)
     spans, _ = merged_ranges(traces or None)
     if spans is not None and sum(b-a for a, b in spans) != either:
         raise ValueError("inconsistent shared mixer loss")

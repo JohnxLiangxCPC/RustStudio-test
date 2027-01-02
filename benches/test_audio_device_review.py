@@ -63,6 +63,20 @@ class DevicePulseWindows(unittest.TestCase):
         self.assertEqual(tail["pairs"], 2)
         self.assertIsNone(tail["offset_trend"])
 
+    def test_saved_marker_must_avoid_missing_frames_and_guards(self):
+        row = self.traced(6)
+        row["system"].update(missing=1, holes=1, mix_losses=dict(complete=True, spans=[dict(start=23760, frames=1)]))
+        row["microphone"]["mix_losses"] = dict(complete=True, spans=[])
+        row["pulse_trace"]["missing_by_second"][0]["system"] = 1
+        with self.assertRaisesRegex(ValueError, "pulse overlaps"):
+            review(row, "synthetic")
+        span = row["system"]["mix_losses"]["spans"][0]
+        span["start"] = 23759
+        self.assertEqual(review(row, "synthetic")["baseline"]["pulse_windows"][0]["any_missing"], 1)
+        span["start"] = row["mixed_frames"]
+        with self.assertRaisesRegex(ValueError, "saved mixer range"):
+            review(row, "synthetic")
+
     def test_inconsistent_saved_trace_cannot_qualify(self):
         for problem in ("missing", "length", "boolean", "cadence", "peak", "totals", "shared"):
             row = self.traced(6)

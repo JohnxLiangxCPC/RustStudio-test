@@ -1,7 +1,7 @@
-name: Check drift windows with the pulse age reader
+name: Validate saved mixer ranges at calibration markers
 on:
   push:
-    branches: [probe/retained-pairs-969-20270102]
+    branches: [probe/pulse-guards-970-20270102]
 permissions:
   contents: read
 env:
