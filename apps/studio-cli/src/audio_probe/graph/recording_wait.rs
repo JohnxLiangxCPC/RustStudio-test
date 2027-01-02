@@ -96,8 +96,29 @@ fn packet_return(
         .then_some(after)
 }
 
+// Between the preceding dispatch and the final poll, either stream can
+// trigger a callback. Missing counters do not establish callback absence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Earlier {
+    None,
+    WithoutAudio,
+    WithAudio,
+}
+
+impl Earlier {
+    fn observe(iterations: u64, callbacks: Option<u64>) -> Option<Self> {
+        match (iterations, callbacks) {
+            (0, None | Some(0)) => Some(Self::None),
+            (_, Some(0)) => Some(Self::WithoutAudio),
+            (_, Some(n)) if n <= iterations => Some(Self::WithAudio),
+            _ => None,
+        }
+    }
+}
+
 struct Jump {
     packet_return: Option<u64>,
+    earlier: Option<Earlier>,
     stream_paused: bool,
     empty: EmptySpan,
     intervening: Option<Duration>,
@@ -166,6 +187,7 @@ fn write_poll(
 #[derive(Debug, PartialEq)]
 struct PacketLoss {
     packet_return: Option<u64>,
+    earlier: Option<Earlier>,
     covered: u64,
     long: Option<bool>,
     // The final event can include scheduler delay. Never add these durations.
@@ -196,6 +218,7 @@ impl PacketLosses {
             .entry((jump.range.start, jump.prior, missing))
             .or_insert(PacketLoss {
                 packet_return: jump.packet_return,
+                earlier: jump.earlier,
                 covered: 0,
                 long,
                 long_poll_quick_return: jump.event.map(|event| {
@@ -264,6 +287,7 @@ impl PacketLosses {
         let mut clocks = [0u64; 3];
         let mut double = [0u64; 3];
         let mut short = [0u64; 3];
+        let mut callbacks = [0u64; 4];
         let mut spacing = spacing::Spacing::default();
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
@@ -299,6 +323,14 @@ impl PacketLosses {
                     _ => 2,
                 };
                 short[poll] += frames;
+                // Require both traces and count each shared frame once.
+                let kind = match (left.earlier, right.earlier) {
+                    (None, _) | (_, None) => 3,
+                    (Some(Earlier::None), Some(Earlier::None)) => 0,
+                    (Some(Earlier::WithAudio), _) | (_, Some(Earlier::WithAudio)) => 2,
+                    _ => 1,
+                };
+                callbacks[kind] += frames;
             }
         }
         let total: u64 = totals.iter().sum();
@@ -321,6 +353,11 @@ impl PacketLosses {
             writeln!(
                 out,
                 "With matching graph timestamps and both runnable waits below one period, both final event waits lasted at least two periods and both dequeues followed in less than one period for {delayed} of {measured} measured shared frames. Incomplete poll timing for {unknown} frames."
+            )?;
+            let [none, other, audio, incomplete] = callbacks;
+            writeln!(
+                out,
+                "Before the final poll for these shared frames, neither trace had an intervening poll for {none} frames. Intervening polls had no audio callbacks for {other} frames and at least one audio callback for {audio} frames. Incomplete callback counts for {incomplete} frames."
             )?;
         }
         let total: u64 = double.iter().sum();
@@ -778,6 +815,12 @@ fn input(
             prior: gap.prior_frames,
             timing: gap.scheduler,
             worker_cpu: gap.worker_cpu,
+            earlier: gap.native_poll.as_ref().and_then(|poll| {
+                Earlier::observe(
+                    poll.intervening_polls,
+                    poll.intervening_work.map(|w| w.with_callback),
+                )
+            }),
             intervening: gap.native_poll.as_ref().and_then(|p| p.intervening_time),
             peer_wait_ns: gap.native_poll.as_ref().and_then(peer_wait_ns),
             ready_wait_ns: gap.native_poll.as_ref().and_then(single_ready_wait),
@@ -1128,6 +1171,7 @@ mod tests {
             worker_cpu: None,
             event: None,
             intervening: None,
+            earlier: None,
             peer_wait_ns: None,
             ready_wait_ns: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
@@ -1231,6 +1275,56 @@ mod tests {
         assert!(text.ends_with(
             "Graph timestamps matched for 128 shared frames, differed for 128 and could not be verified for 128.\n"
         ));
+    }
+
+    #[test]
+    fn shared_callbacks_need_both_traces_and_count_each_position_once() {
+        let quiet = Earlier::observe(0, None);
+        let other = Earlier::observe(1, Some(0));
+        let audio = Earlier::observe(2, Some(1));
+        assert_eq!(Earlier::observe(1, None), None);
+        assert_eq!(Earlier::observe(0, Some(1)), None);
+        let mut system = PacketLosses::default();
+        let mut mic = PacketLosses::default();
+        for (i, (left, right)) in [
+            (quiet, quiet),
+            (quiet, other),
+            (other, audio),
+            (audio, audio),
+            (audio, None),
+            (quiet, quiet),
+            (other, other),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let start = i as u64 * 256;
+            let mut gap = Jump {
+                prior: 128,
+                packet_return: Some(start + 256),
+                earlier: left,
+                ..jump(start..start + 128, Some(0))
+            };
+            system.add(&gap, 64);
+            system.add(&gap, 64);
+            gap.earlier = right;
+            if i == 5 {
+                gap.packet_return = None;
+            } else if i == 6 {
+                gap.timing = None;
+            }
+            mic.add(&gap, 128);
+        }
+        for (left, right) in [(&system, &mic), (&mic, &system)] {
+            let mut out = Vec::new();
+            left.write_pairs(&mut out, right).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("neither trace had an intervening poll for 128 frames"));
+            assert!(text.contains(
+                "no audio callbacks for 128 frames and at least one audio callback for 256 frames"
+            ));
+            assert!(text.contains("Incomplete callback counts for 128 frames."));
+        }
     }
 
     #[test]

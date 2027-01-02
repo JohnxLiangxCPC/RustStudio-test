@@ -732,6 +732,36 @@ class ReferencePause(unittest.TestCase):
 
 
 class SharedPacketReport(unittest.TestCase):
+    def test_shared_callbacks_require_complete_counts_on_both_sides(self):
+        from full_hd_dispatch import verify_shared_callbacks
+        tracks = {}
+        text = ""
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 6 intervals, 0 omitted\n"
+            gaps = []
+            for i in range(6):
+                start = i*512 + int(name == "microphone" and i == 5)
+                text += f"{name} gap cycles: {start} to {start+256}, missing 128 input frames\n"
+                gaps.append(dict(start=i*512, frames=128, prior_frames=128, shared_frames=128,
+                                 driver_step=256, wait_ns=0, dispatch=dict(intervening=0)))
+            tracks[name] = dict(gaps=gaps)
+        gaps[1]["dispatch"] = dict(intervening=1, counts=dict(with_callback=0))
+        gaps[2]["dispatch"] = dict(intervening=2, counts=dict(with_callback=1))
+        gaps[3]["dispatch"] = dict(intervening=1)
+        tracks["system"]["gaps"][3]["dispatch"] = dict(intervening=1, counts=dict(with_callback=1))
+        gaps[4]["wait_ns"] = 2666667
+        line = ("Before the final poll for these shared frames, neither trace had an intervening poll for 128 frames. "
+                "Intervening polls had no audio callbacks for 128 frames and at least one audio callback "
+                "for 128 frames. Incomplete callback counts for 128 frames.\n")
+        self.assertEqual(verify_shared_callbacks(text+line, tracks),
+                         dict(none=128, without_audio=128, with_audio=128, incomplete=128))
+        for bad in ("", line*2, line.replace("128", "256")):
+            with self.assertRaisesRegex(ValueError, "shared callback"):
+                verify_shared_callbacks(text+bad, tracks)
+        gaps[2]["dispatch"]["counts"]["with_callback"] = 3
+        with self.assertRaisesRegex(ValueError, "audio callback"):
+            verify_shared_callbacks(text+line, tracks)
+
     def test_double_clocks_require_two_matching_trailing_marks_and_short_waits(self):
         from full_hd_dispatch import verify_packet_clocks
 

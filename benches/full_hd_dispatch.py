@@ -339,6 +339,41 @@ def shared_clocks(text, tracks, *, double=False):
     return [(key, left[key], right[key]) for key in sorted(left.keys() & right.keys())]
 
 
+def verify_shared_callbacks(text, tracks):
+    """Rebuild the shared callback summary using only recorder clocks and raw poll counts."""
+    from full_hd_empty_returns import waited_period
+
+    def classify(dispatch):
+        total = dispatch.get("intervening")
+        counts = dispatch.get("counts")
+        if total is None and counts is None:
+            return None
+        if type(total) is not int or total < 0:
+            raise ValueError("invalid intervening poll total")
+        if counts is None:
+            return None if total else 0
+        audio = counts["with_callback"]
+        if type(audio) is not int or not 0 <= audio <= total:
+            raise ValueError("invalid audio callback total")
+        return 2 if audio else int(total > 0)
+
+    totals = [0, 0, 0, 0]
+    for (_, width), (a, system), (b, mic) in shared_clocks(text, tracks):
+        if a is None or a != b or any(waited_period(g) is not False for g in (system, mic)):
+            continue
+        pair = [classify(g["dispatch"]) for g in (system, mic)]
+        totals[3 if None in pair else max(pair)] += width
+    none, other, audio, incomplete = totals
+    prefix = "Before the final poll for these shared frames,"
+    expected = [] if not sum(totals) else [
+        f"{prefix} neither trace had an intervening poll for {none} frames. "
+        f"Intervening polls had no audio callbacks for {other} frames and at least one audio callback "
+        f"for {audio} frames. Incomplete callback counts for {incomplete} frames."]
+    if [line for line in text.splitlines() if line.startswith(prefix)] != expected:
+        raise ValueError("incorrect shared callback counts")
+    return dict(none=none, without_audio=other, with_audio=audio, incomplete=incomplete)
+
+
 def verify_recovery(text, tracks, frames):
     """Compare each complete shared one-packet gap with both final mixer loss maps."""
     complete = interrupted = truncated = 0
