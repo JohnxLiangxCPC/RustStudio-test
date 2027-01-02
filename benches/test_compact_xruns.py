@@ -528,6 +528,27 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
                                     microphone=dict(wait="multiple", xruns="unknown")))
         self.assertEqual(compact.shared_losses(tracks, ranges[-1:]), [])
 
+    def test_shared_waits_cover_only_the_matching_worker_distances(self):
+        a = dict(before=144, after=432, wait_class="S", xrun_change="flat")
+        b = dict(a, wait_class="L", xrun_change="rise")
+        tracks = dict(system=dict(gaps=[a, b]), microphone=dict(gaps=[b]))
+        points = ((0, 10**6), (21*10**6, 22*10**6))
+        cycles = [dict(sequence=i, stamp=t*10**6, duration=48) for i, t in enumerate((9, 11, 12))]
+        ranges = [dict(start=t, frames=n, system=dict(gaps=[i]), microphone=dict(gaps=[0]))
+                  for t, n, i in ((0, 50, 0), (480, 80, 0), (900, 130, 1))]
+        compact.mix_positions(ranges, 0, points)
+        compact.skipped_positions(cycles, ranges, 0, 1056, points=points, tracks=tracks)
+        first, second = compact.shared_losses(tracks, ranges)
+        self.assertEqual(first["worker_distances"], dict(far=2, inside=48, after_128=32))
+        self.assertEqual(second["worker_distances"], dict(far=108))
+        self.assertEqual((first["system"]["wait"], second["system"]["wait"]), ("below", "reached"))
+        ranges[0]["worker_distances"]["far"] += 1
+        with self.assertRaises(ValueError):
+            compact.shared_losses(tracks, ranges)
+        cycles[-1]["sequence"] += 1
+        compact.skipped_positions(cycles, ranges, 0, 1056, points=points, tracks=tracks)
+        self.assertTrue(all("worker_distances" not in v for v in compact.shared_losses(tracks, ranges)))
+
     def test_shared_numbered_skip_preserves_distinct_clocks_and_bounds(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=0))
                    for i, t in enumerate([0, 1, 3, 4, 4, 6, 7])]

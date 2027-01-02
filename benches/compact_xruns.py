@@ -799,6 +799,7 @@ def shared_losses(tracks, ranges):
 
     groups = Counter()
     positions = defaultdict(Counter)
+    distances = defaultdict(Counter)
     for part in ranges:
         if not all(name in part for name in INPUTS):
             continue
@@ -829,6 +830,11 @@ def shared_losses(tracks, ranges):
         groups[key] += part["frames"]
         if "mix_positions" in part:
             positions[key].update(part["mix_positions"])
+        if "worker_distances" in part:
+            split = part["worker_distances"]
+            if sum(split.values()) != part["mix_positions"].get("worker", 0):
+                raise ValueError("distance coverage disagrees with shared position")
+            distances[key].update(split)
     rows = []
     for key, frames in groups.items():
         sw, sx, mw, mx, same, source, timing = key
@@ -838,6 +844,10 @@ def shared_losses(tracks, ranges):
             if sum(positions[key].values()) != frames:
                 raise ValueError("incomplete shared position coverage")
             row["mix_positions"] = dict(positions[key])
+        if distances:
+            if key not in distances or sum(distances[key].values()) != positions[key]["worker"]:
+                raise ValueError("incomplete shared distance coverage")
+            row["worker_distances"] = dict(distances[key])
         if source is not None:
             (step, spacing, zeros, skip, low, high), progress = source
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
@@ -905,11 +915,16 @@ def skip_distances(skips, ranges, bounds, *, tracks=None, evidence=None):
     cuts = sorted(cuts)
     counts = {}
     for part in ranges:
+        # Keep the split with the exact same gap owners and scheduler waits.
+        # Include empty maps for losses entirely outside the worker sample.
+        shared = all(name in part for name in INPUTS)
+        if shared and tracks is not None:
+            part["worker_distances"] = Counter()
         start = max(low, part["start"])
         stop = min(high, part["start"]+part["frames"])
         if start >= stop:
             continue
-        channel = "shared" if all(k in part for k in INPUTS) else next(k for k in INPUTS if k in part)
+        channel = "shared" if shared else next(k for k in INPUTS if k in part)
         if tracks is not None:
             system, mic = (gap_counter(part, tracks, name) for name in INPUTS)
         i = bisect_right(cuts, start)
@@ -918,14 +933,18 @@ def skip_distances(skips, ranges, bounds, *, tracks=None, evidence=None):
             label = classify(a)
             if evidence is not None:
                 evidence[label, system, mic] += b-a
+                if shared:
+                    part["worker_distances"][label] += b-a
             row = counts.setdefault(label, dict(system=0, microphone=0, shared=0))
             row[channel] += b-a
     return counts
 
 
 def skipped_positions(worker, ranges, origin, frames, *, points=None, tracks=None):
-    """Intersect every observed driver skip with the saved mix, independent of gap ownership."""
+    """Intersect observed driver skips and clear any prior worker classification."""
     from itertools import pairwise
+    for part in ranges:
+        part.pop("worker_distances", None)
     if origin is None:
         return None
     result = dict(disconnected=0, outside=0, windows={})
@@ -1036,10 +1055,10 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges, frames):
             edge = tracks[name]["gaps"][row["gap"]]
             row["peer"] = repeat_peer(name, peer, tracks[peer], edge, row, ranges)
     pair_repeats(result, tracks, ranges)
+    skipped = skipped_positions(clocks["system"], ranges, origin, frames, points=points, tracks=tracks)
     shared = shared_losses(tracks, ranges)
     total = sum(row["frames"] for row in shared)
     for view in result.values():
         if sum(v["shared"] for phase in view["observed"]["loss"].values() for v in phase.values()) != total:
             raise ValueError("shared loss disagrees with input phases")
-    return result, shared, skipped_positions(
-        clocks["system"], ranges, origin, frames, points=points, tracks=tracks)
+    return result, shared, skipped
