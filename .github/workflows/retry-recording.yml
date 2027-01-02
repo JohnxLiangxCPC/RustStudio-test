@@ -1,7 +1,7 @@
-name: Check repeat coverage with four and three available logical CPUs
+name: Compare profiled losses with retained repeats on unmodified inputs
 on:
   push:
-    branches: [probe/repeats-under-load-1050-20270102]
+    branches: [probe/cycles-and-repeats-1051-20270102]
 permissions:
   contents: read
 env:
@@ -64,15 +64,15 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for slots in 4 3 4; do
+              for slots in 4 3; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
-                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
+                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --capture-slice inherited --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -85,39 +85,24 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          assert len(rows)==3
+          assert len(rows)==2
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
-              counts=r.get("worker_iterations",{})
-              clocks=r.get("packet_clocks",{})
-              lengths=[len(r.get("packets",{}).get(k,{}).get("gaps",[])) for k in ("system","microphone")]
-              assert r["external"].startswith("allowed="+str((4,3,4)[num-1])+" ")
-              print("::notice::recorder",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),lengths,counts["frames"],counts["prior_callbacks"],r.get("capture_schedule",{}).get("wait_ns"))
-              assert r["stage"]=="complete" and r["profiler"] is False and r["gap_trace"] is True
-              assert len(r["files"])==7 and r["extra_encoder_fps"]==30
-              assert r["priority"]["cpu_ns"]>0 and r["capture_schedule"]["inner_ns"]>55000000000
-              assert sum(counts["frames"].values())==clocks["matched"] and sum(clocks.values())<=c["both"]
-              assert sum(counts["shared_wait"].values())==counts["frames"]["both"]+counts["frames"]["returning_only"]
-              assert sum(counts["prior_callbacks"].values())==counts["frames"]["returning_only"]
+              tracks=r.get("cycles") or r.get("packets",{})
+              print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),r.get("capture_schedule",{}).get("wait_ns"),r.get("worker",{}).get("xruns"),r.get("rejection_error"),r.get("packet_error"))
               for route in ("system","microphone"):
-                  gaps=r["packets"][route]["gaps"]
-                  seen=[g["dispatch"].get("iteration") for g in gaps]
-                  assert all(not x or x["request_ms"]==10 for x in seen)
-              assert not r.get("rejection_error")
-              n=num
-
+                  trace=r.get("rejections",{}).get(route,{})
+                  pairs=r.get("repeat_mix",{}).get(route,[])
+                  gaps=tracks.get(route,{}).get("gaps",[])
+                  seen=[g.get("xrun_delta") for g in gaps]
+                  bounds=[len(seen),sum(x==0 for x in seen),sum(x is None for x in seen)]
+                  timing=[[p["packet"],p["prior"]["missing"],p["repeat"]["missing"],gaps[p["gap"]]["wait_ns"],seen[p["gap"]]] for p in pairs[:6]]
+                  print("::notice::route",num,route,tracks.get(route,{}).get("xruns"),bounds,len(trace.get("rows",[])),r.get("rejected_mix",{}).get(route),len(pairs),timing)
+          for r in rows:
+              assert len(r["files"])==7 and r["gap_trace"]
+              assert r["stage"]=="complete" and "cycles" in r
+              assert "rejected_mix" in r and not r.get("rejection_error")
               for route in ("system","microphone"):
-                  trace=r["rejections"][route]
-                  assert not trace["omitted"]
-                  pairs=r["repeat_mix"][route]
-                  snaps=trace.get("repeated_returns",{}).get("snapshots",{}).get("rows",[])
-                  assert len(pairs)==len(snaps)
-                  gaps=r["packets"][route]["gaps"]
-                  points=[(x["packet"],x["frames"],x.get("start_step"),x["mix_overlap"]) for x in trace["rows"]]
-                  total=lambda k:sum(x[k]["missing"] for x in pairs)
-                  events=[]
-                  for x,s in list(zip(pairs,snaps))[:4]:
-                      g=gaps[x["gap"]]
-                      events.append([x["packet"],x["prior"]["missing"],x["repeat"]["missing"],g["wait_ns"],g["driver_step"],s["intact"],s["returned"]["different"]])
-                  print("::notice::checks",num,route,len(points),r["rejected_mix"].get(route),len(pairs),total("prior"),total("repeat"),events)
+                  assert not r["rejections"][route]["omitted"]
+                  assert len(r["repeat_mix"][route])==r["rejections"][route].get("repeated_returns",{}).get("reported",0)
           PY

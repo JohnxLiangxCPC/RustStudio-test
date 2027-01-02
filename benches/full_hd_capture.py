@@ -697,9 +697,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
                 report["packets"] = packets
                 report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
-                from fixture_admission import packet_coverage, verify_mix, verify_packet_repeats
-                report["rejected_mix"] = verify_mix(text, report["rejections"], packets, coverage=packet_coverage)
-                report["repeat_mix"] = verify_packet_repeats(text, report["rejections"], packets)
+                check_rejected_mix(report, text, packets)
             finish_ordinary(report, folder, points)
             return
         profiler.send_signal(signal.SIGINT)
@@ -814,6 +812,15 @@ def retain_packets(report, text):
         return None
     report["packets"] = packets
     return pairs
+
+
+def check_rejected_mix(report, text, tracks):
+    """Publish the union and repeat pairs together, without any profiler assumptions."""
+    from fixture_admission import packet_coverage, verify_mix, verify_packet_repeats
+    traces = report["rejections"]
+    union = verify_mix(text, traces, tracks, coverage=packet_coverage)
+    repeats = verify_packet_repeats(text, traces, tracks)
+    report.update(rejected_mix=union, repeat_mix=repeats)
 
 
 def retain_rejections(report, text, records=None, points=None):
@@ -1051,6 +1058,15 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                 report["stage"] = "labelled packets"
                 retain_labelled_packets(report, tracks, text)
                 report["packet_stage"] = stage
+                report["stage"] = "decoding"
+            elif tracks is not None and report.get("gap_trace") and "rejections" in report:
+                report["stage"] = "rejection coverage"
+                try:
+                    check_rejected_mix(report, text, tracks)
+                except (ValueError, KeyError):
+                    if "discontinuity" not in report:
+                        raise
+                    report["rejection_error"] = "inconsistent rejection coverage"
                 report["stage"] = "decoding"
         finally:
             # A packet error must not skip the independent MP4 checks.
