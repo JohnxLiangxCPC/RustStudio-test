@@ -1,8 +1,10 @@
 """Validate paired calibration markers on the corrected mixer timeline."""
+import math
 import re
 
 from mix_buckets import RATE, loss_buckets, loss_windows, per_second_rows, trace_rows
-from pulse_age import read_mix_ages
+from pulse_age import math
+import read_mix_ages
 
 
 MAX_TRACE_SECONDS = 28800
@@ -84,6 +86,18 @@ def pulse_trace(text, result):
 
     pairs = list(trace_rows(text, "Pulse pair", r"system (\d+), microphone (\d+)", summary["pairs"]))
     losses, shared = per_second_rows(text, "Pulse second", seconds)
+    trace = checked_trace(result, pairs, losses, shared)
+    if ages := read_mix_ages(text, pairs):
+        trace["mix_age"] = ages
+    return trace
+
+
+def checked_trace(result, pairs, losses, shared):
+    """Check numeric pulse pairs and second buckets from either input representation."""
+    summary = result["pulses"]
+    if (len(pairs) != summary["pairs"] or len(losses) != trace_seconds(result)
+            or shared is not None and len(shared) != len(losses)):
+        raise ValueError("incomplete pulse trace")
     deltas = [mic - system for system, mic in pairs]
     if (pairs[0][0] != summary["system_first"] or pairs[-1][0] != summary["system_last"]
             or deltas[0] != summary["first_frames"] or deltas[-1] != summary["last_frames"]
@@ -93,11 +107,8 @@ def pulse_trace(text, result):
         if any(abs(b[index] - a[index] - RATE) > RATE // 10 for a, b in zip(pairs, pairs[1:])):
             raise ValueError("invalid pulse trace cadence")
     check_marker_coverage(result, pairs, losses)
-    trace = dict(pairs=[dict(system=a, microphone=b) for a, b in pairs],
-                 missing_by_second=loss_buckets(result, losses, shared))
-    if ages := read_mix_ages(text, pairs):
-        trace["mix_age"] = ages
-    return trace
+    return dict(pairs=[dict(system=a, microphone=b) for a, b in pairs],
+                missing_by_second=loss_buckets(result, losses, shared))
 
 
 def offset_range(offsets, first, stop):
@@ -108,6 +119,30 @@ def offset_range(offsets, first, stop):
     peak = max(range(first, stop), key=lambda i: abs(offsets[i] - offsets[0]))
     return dict(first=values[0], last=values[-1], minimum=min(values), maximum=max(values),
                 peak_pair=peak, peak_change=offsets[peak] - offsets[0])
+
+
+def offset_trend(pairs, offsets, first, stop):
+    """Fit mic minus system against measured system positions on the corrected mix."""
+    n = stop-first
+    if n < 3:
+        # Two points define a line but cannot show a departure from it.
+        return None
+    x = [pairs[i]["system"]-pairs[first]["system"] for i in range(first, stop)]
+    y = offsets[first:stop]
+    sx, sy = sum(x), sum(y)
+    denominator = n*sum(t*t for t in x)-sx*sx
+    if denominator <= 0 or x[-1] <= 0:
+        raise ValueError("invalid system pulse span")
+    numerator = n*sum(t*v for t, v in zip(x, y))-sx*sy
+    # Carry the common denominator through the residuals so ties remain exact
+    # even for sub-frame changes late in an eight-hour trace.
+    residuals = [(n*v-sy)*denominator-(n*t-sx)*numerator for t, v in zip(x, y)]
+    scale = n*denominator
+    peak = max(range(n), key=lambda i: abs(residuals[i]))
+    return dict(span_frames=x[-1], slope_ppm=1_000_000*numerator/denominator,
+                endpoint_ppm=1_000_000*(y[-1]-y[0])/x[-1],
+                rms_frames=math.sqrt(sum(r*r for r in residuals)/n)/scale,
+                peak_pair=first+peak, peak_residual_frames=residuals[peak]/scale)
 
 
 def pulse_windows(trace, mixed):
@@ -121,7 +156,8 @@ def pulse_windows(trace, mixed):
         while cursor < len(pairs) and pairs[cursor]["system"] < window["end"]:
             cursor += 1
         rows.append(dict(window, first_pair=first if cursor > first else None,
-                         pairs=cursor - first, offset_frames=offset_range(offsets, first, cursor)))
+                         pairs=cursor - first, offset_frames=offset_range(offsets, first, cursor),
+                         offset_trend=offset_trend(pairs, offsets, first, cursor)))
     return rows
 
 

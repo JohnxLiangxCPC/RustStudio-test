@@ -23,6 +23,69 @@ def fixture(seconds=3600):
     return row
 
 
+class DevicePulseWindows(unittest.TestCase):
+    @staticmethod
+    def traced(seconds):
+        from pulse_pairs import pulse_trace
+
+        row = fixture(seconds)
+        last = seconds-1
+        row["pulses"] = pulse_report(
+            f"Input pulses: {seconds} pairs at 48000 Hz, system 24000..{RATE*seconds-24000}, "
+            f"mic minus system first 0, last 0, min 0, max {6*(last//2)}, change 0 frames", seconds, RATE*seconds)
+        lines = []
+        for i in range(seconds):
+            t = i*RATE+24000
+            lines.append(f"Pulse pair {i}: system {t}, microphone {t+6*min(i,last-i)}")
+            lines.append(f"Pulse second {i}: system missing 0, microphone missing 0, both missing 0")
+        row["pulse_trace"] = pulse_trace("\n".join(lines), row)
+        return row
+
+    def test_recompute_reversal_even_with_identical_endpoints(self):
+        row = self.traced(3600)
+        row["pulse_windows"] = [{"private": "discard"}]
+        row["pulse_trace"]["pairs"][100]["device"] = "discard"
+        result = review(row, "synthetic")
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertNotIn("discard", json.dumps(result))
+        self.assertEqual(result["baseline"]["pulses"]["relative_ppm"], 0)
+        windows = result["baseline"]["pulse_windows"]
+        self.assertEqual([w["offset_trend"]["slope_ppm"] for w in windows], [125]*6+[-125]*6)
+        self.assertEqual(windows[5]["offset_frames"]["peak_change"], 10794)
+
+    def test_legacy_summary_and_last_partial_window(self):
+        self.assertNotIn("pulse_windows", review(fixture(), "physical")["baseline"])
+        row = self.traced(302)
+        for second in row["pulse_trace"]["missing_by_second"]:
+            del second["both"]
+        first, tail = review(row, "synthetic")["baseline"]["pulse_windows"]
+        self.assertNotIn("any_missing", first)
+        self.assertEqual(tail["pairs"], 2)
+        self.assertIsNone(tail["offset_trend"])
+
+    def test_inconsistent_saved_trace_cannot_qualify(self):
+        for problem in ("missing", "length", "boolean", "cadence", "peak", "totals", "shared"):
+            row = self.traced(6)
+            trace = row["pulse_trace"]
+            if problem == "missing":
+                del row["pulses"]
+            elif problem == "length":
+                trace["pairs"].pop()
+            elif problem == "boolean":
+                trace["missing_by_second"][0]["system"] = False
+            elif problem == "cadence":
+                for name in ("system", "microphone"):
+                    trace["pairs"][2][name] += 4801
+            elif problem == "peak":
+                trace["pairs"][2]["microphone"] += 1
+            elif problem == "totals":
+                trace["missing_by_second"][0]["system"] = 1
+            else:
+                del trace["missing_by_second"][0]["both"]
+            with self.subTest(problem=problem), self.assertRaises((KeyError, ValueError)):
+                review(row, "physical")
+
+
 class DevicePacketReview(unittest.TestCase):
     system = ("system packet sizes: 172800608 raw frames, 128 rejected frames, min 128, max 480, 2 changes\n"
               "system rejected positions: 1 consumed, 2 expired, 3 holes, 4 beyond, 8 equal, "

@@ -227,6 +227,22 @@ def comparison(pulses, seconds, frames):
     return dict(verified, peak_change_frames=pulse_excursion(verified)["frames"])
 
 
+def drift_windows(report, summary):
+    """Rebuild drift windows from numeric observations only, without copying saved estimates."""
+    from pulse_pairs import checked_trace, pulse_windows, trace_seconds
+
+    saved = report["pulse_trace"]
+    pairs, seconds = saved["pairs"], saved["missing_by_second"]
+    if (not summary or not isinstance(pairs, list) or len(pairs) != summary["pairs"]
+            or not isinstance(seconds, list) or len(seconds) != trace_seconds(report)):
+        raise ValueError("incomplete device pulse trace")
+    positions = [(integer(row, "system"), integer(row, "microphone")) for row in pairs]
+    counts = [(integer(row, "system"), integer(row, "microphone")) for row in seconds]
+    shared = [integer(row, "both") for row in seconds] if any("both" in row for row in seconds) else None
+    trace = checked_trace(report, positions, counts, shared)
+    return pulse_windows(trace, report["mixed_frames"])
+
+
 def worker_slice(report):
     if "audio_worker_slice_us" not in report:
         return {}
@@ -349,6 +365,8 @@ def capture(report, *, baseline):
                   both_missing=both, only_missing=dict(system=system-both, microphone=mic-both),
                   tracks=tracks, pulses=pulses, limitations=needs)
     result.update(worker_slice(report))
+    if "pulse_trace" in report:
+        result["pulse_windows"] = drift_windows(report, pulses)
     if "interruptions" in report:
         result["interruptions"] = interruption_summary(report, frames, result["any_missing"], both)
     if "worker" in report:
