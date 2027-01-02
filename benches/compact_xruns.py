@@ -112,6 +112,35 @@ def observed_clocks(records, graph):
             for name, node in zip(INPUTS, NODES, strict=True)}
 
 
+def endpoint_change(history, counts, by_frame, edge):
+    """Bound the gap itself, excluding the follow-up cycle used by scope()."""
+    left, right = by_frame.get(edge["before"]), by_frame.get(edge["after"])
+    if not left or not right or left[-1] >= right[0]:
+        return "unknown", "unbounded"
+    a, b = left[0], right[-1]
+    # Missing observations at either end might round to a boundary tick.
+    # Require consecutive samples strictly beyond both endpoints as well.
+    if (not a or b+1 == len(history)
+            or history[b+1]["sequence"]-history[a-1]["sequence"] != b-a+2):
+        return "unknown", "unbounded"
+    low = counts[right[0]]-counts[left[-1]]
+    high = counts[b]-counts[a]
+    state = "rise" if low else "possible" if high else "flat"
+    if len(left) > 1 or len(right) > 1:
+        return state, "repeated_endpoint"
+    # Classify timestamp spacing between the endpoints. The first
+    # irregular step can also occur only after the return.
+    signs = set()
+    for i in range(a, b):
+        elapsed = ticks(history[i+1]["stamp"])-ticks(history[i]["stamp"])
+        difference = elapsed-history[i]["duration"]
+        if difference:
+            signs.add("wide" if difference > 0 else "short")
+    if not signs:
+        return state, "following"
+    return state, next(iter(signs)) if len(signs) == 1 else "mixed"
+
+
 def loss_phases(name, node, history, worker, edges, ranges):
     """Separate observed counter deltas from their possible overlap with mixed loss."""
     by_frame = defaultdict(list)
@@ -128,6 +157,14 @@ def loss_phases(name, node, history, worker, edges, ranges):
     deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
                   after=counts[-1]-counts[end])
     buckets = {}
+    changes = {}
+
+    def charge(table, group, state, part):
+        item = table.setdefault(group, {}).setdefault(state, dict(missing=0, shared=0))
+        item["missing"] += part["frames"]
+        if all(key in part for key in INPUTS):
+            item["shared"] += part["frames"]
+
     for part in ranges:
         if name not in part:
             continue
@@ -139,6 +176,9 @@ def loss_phases(name, node, history, worker, edges, ranges):
             match = scope(history, by_frame, edge["before"], edge["after"])
             if isinstance(match, str):
                 state = match
+                if match in ("irregular", "ambiguous"):
+                    change, kind = endpoint_change(history, counts, by_frame, edge)
+                    charge(changes, kind, change, part)
             else:
                 left, right = match
                 # Both transitions up to the return and the very next
@@ -153,11 +193,9 @@ def loss_phases(name, node, history, worker, edges, ranges):
                 else:
                     phase = "crossing"
                 state = "flat" if counts[left] == counts[stop] else "rise"
-        item = buckets.setdefault(phase, {}).setdefault(state, dict(missing=0, shared=0))
-        item["missing"] += part["frames"]
-        if all(key in part for key in INPUTS):
-            item["shared"] += part["frames"]
-    return dict(extra_cycles=dict(before=start, after=len(history)-end-1), deltas=deltas, loss=buckets)
+        charge(buckets, phase, state, part)
+    return dict(extra_cycles=dict(before=start, after=len(history)-end-1),
+                deltas=deltas, loss=buckets, endpoint_change=changes)
 
 
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):

@@ -107,6 +107,34 @@ class CompactXruns(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unordered"):
             read()
 
+    def test_counter_bounds_require_both_flanks_and_include_every_boundary_choice(self):
+        history = [dict(sequence=i, stamp=t*3_000_000, duration=144)
+                   for i, t in enumerate((0, 1, 1, 2, 3, 3, 4))]
+        by_frame = {144: [1, 2], 432: [4, 5]}
+        edge = dict(before=144, after=432)
+        def check(counts):
+            return compact.endpoint_change(history, counts, by_frame, edge)
+        self.assertEqual(check([0, 0, 1, 1, 2, 2, 4]), ("rise", "repeated_endpoint"))
+        self.assertEqual(check([0, 0, 1, 1, 1, 2, 4]), ("possible", "repeated_endpoint"))
+        self.assertEqual(check([0, 1, 1, 1, 1, 1, 4]), ("flat", "repeated_endpoint"))
+        for split in range(1, len(history)):
+            for c in history[split:]:
+                c["sequence"] += 1
+            self.assertEqual(check([0]*7), ("unknown", "unbounded"))
+            for c in history[split:]:
+                c["sequence"] -= 1
+
+    def test_irregular_intervals_do_not_become_matched_cycles(self):
+        for offset, step, kind in [(3, 1, "wide"), (0.5, 1, "short"), (1, 3, "following")]:
+            history = [dict(sequence=i, stamp=int(t*3000000), duration=144, inputs=dict(node=int(i >= 2)))
+                       for i, t in enumerate([0, 1, 1+offset, 1+offset+step, 3+offset+step])]
+            edges = [dict(before=144, after=int((1+offset)*144))]
+            ranges = [dict(system=dict(gaps=[0]), frames=n) for n in (64, 32)]
+            ranges[0]["microphone"] = dict(gaps=[])
+            result = compact.loss_phases("system", "node", history, history[1:4], edges, ranges)
+            self.assertEqual(result["loss"], {"unassigned": {"irregular": dict(missing=96, shared=64)}})
+            self.assertEqual(result["endpoint_change"], {kind: {"rise": dict(missing=96, shared=64)}})
+
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
         self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")
