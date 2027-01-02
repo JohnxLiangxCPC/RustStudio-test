@@ -457,6 +457,38 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "driver counter reset"):
             compact.driver_steps(history, 1, 6)
 
+    def test_wide_steps_keep_order_against_repeats_and_both_workers(self):
+        system, mic = compact.NODES
+        history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs={system: 0, mic: 0},
+                        flags=2 if i in (3, 4) else 0)
+                   for i, t in enumerate([0, 1, 3, 3, 6, 7, 7, 8, 9])]
+        tracks, windows = {}, []
+        for name, node in zip(("system", "microphone"), (system, mic)):
+            edge = dict(before=144, after=1152, frames=864, packet_index=3, wait_class="S",
+                        source_coverage=("unknown", None, 0, None, None, None))
+            tracks[name] = dict(gaps=[edge], events={}, rejected=set(), packets=7)
+            window = dict(gap=0, rejection_tick="same")
+            compact.loss_phases(name, node, history, history, [edge], [], windows=[window])
+            windows.append(window)
+        ranges = [dict(system=dict(gaps=[0]), microphone=dict(gaps=[0]), frames=144)]
+        row, = compact.shared_losses(tracks, ranges)
+        self.assertEqual([r["step"] for r in row["repeated_driver"]], [1, 4])
+        self.assertEqual(row["wide_steps"], [
+            dict(step=0, frames=288, duration=144, recovery=(False, False)),
+            dict(step=2, frames=432, duration=144, recovery=(True, True))])
+        for window in windows:
+            self.assertEqual(window["wide_steps"], row["wide_steps"])
+        other = tracks["microphone"]["gaps"][0]
+        other["wide_steps"] = other["wide_steps"][::-1]
+        with self.assertRaisesRegex(ValueError, "wide driver"):
+            compact.shared_losses(tracks, ranges)
+        history[3]["sequence"] += 1
+        for c in history[4:]:
+            c["sequence"] += 1
+        compact.loss_phases("microphone", mic, history, history, [other], [], windows=[window])
+        self.assertIsNone(window["wide_steps"])
+        self.assertNotIn("wide_steps", compact.shared_losses(tracks, ranges)[0])
+
     def test_repeated_driver_preserves_recovery_and_ignores_stale_wakes(self):
         system, mic = compact.NODES
         graph = {"Dummy-Driver": (5,), system: (6,), mic: (7,)}

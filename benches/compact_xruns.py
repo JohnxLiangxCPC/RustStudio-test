@@ -455,6 +455,20 @@ def repeated_driver(history, first, last, *, node=None):
     return tuple(rows)
 
 
+WideStep = namedtuple("WideStep", "step frames duration recovery")
+
+
+def wide_steps(history, first, last):
+    """Use the same relative step numbers as the exact repeated timestamps."""
+    result = []
+    for i in range(first, last):
+        a, b = history[i], history[i+1]
+        distance = ticks(b["stamp"])-ticks(a["stamp"])
+        if distance > a["duration"]:
+            result.append(WideStep(i-first, distance, a["duration"], (recovery_flag(a), recovery_flag(b))))
+    return tuple(result)
+
+
 DriverSteps = namedtuple("DriverSteps", "normal repeated rounded short wide xruns")
 
 
@@ -539,6 +553,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["xrun_change"] = counter_change(counts, span)
         unique = span and span[0] == span[1] and span[2] == span[3]
         edge["unique_clock"] = bool(unique)
+        edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
         if edge["repeated_driver"]:
             edge["follower"] = repeated_driver(history, span[0], span[3], node=node)
@@ -558,6 +573,8 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             if "rejection_tick" in row:
                 # None leaves unresolved endpoints distinct from a bounded
                 # interval in which no scheduled timestamp was repeated.
+                row["wide_steps"] = ([r._asdict() for r in edge["wide_steps"]]
+                                     if edge["unique_clock"] else None)
                 row["repeated_driver"] = ([r._asdict() for r in edge["repeated_driver"]]
                                           if edge["unique_clock"] else None)
                 if edge["repeated_driver"]:
@@ -777,7 +794,10 @@ def shared_losses(tracks, ranges):
                         raise ValueError("inconsistent repeated driver observations")
                     followers = tuple((e["follower"], recovery_packets(tracks[name], e))
                                       for name, e in zip(INPUTS, (edge, mic), strict=True))
-                timing = edge["driver_steps"], callbacks, repeated, followers
+                wide = edge["wide_steps"]
+                if wide != mic["wide_steps"] or len(wide) != edge["driver_steps"].wide:
+                    raise ValueError("inconsistent wide driver observations")
+                timing = edge["driver_steps"], callbacks, repeated, followers, wide
         key = sw, sx, mw, mx, same, source, timing
         groups[key] += part["frames"]
         if "mix_positions" in part:
@@ -796,7 +816,8 @@ def shared_losses(tracks, ranges):
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
                                  absent=None if skip is None else [low, high], driver_progress=progress)
         if timing is not None:
-            steps, callbacks, repeated, followers = timing
+            steps, callbacks, repeated, followers, wide = timing
+            row["wide_steps"] = [step._asdict() for step in wide]
             if repeated:
                 row["repeated_driver"] = [pair._asdict() for pair in repeated]
                 row["followers"] = {name: dict(observations=[follower_report(r) for r in observations],
