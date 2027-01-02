@@ -2,8 +2,9 @@
 use std::io::{self, Write};
 
 // Only private numbered playback uses this preallocated table. At a
-// 128-frame quantum the profiler can span hundreds of separate runs.
-const LIMIT: usize = 512;
+// 128-frame quantum a busy minute can fragment into more than 512 runs.
+// Match the extended gap budget without growing storage on the audio thread.
+const LIMIT: usize = 4096;
 const PACKET: u64 = 128;
 
 struct Run {
@@ -91,14 +92,16 @@ mod tests {
     #[test]
     fn full_storage_still_extends_a_verified_run_and_counts_dropped_packets() {
         let mut runs = Runs::new();
+        let storage = runs.rows.as_ptr();
         for i in 0..LIMIT as u64 {
             runs.observe(i, Some(0), 128);
         }
         runs.observe(LIMIT as u64, Some(128), 128);
         runs.observe(LIMIT as u64 + 1, Some(128), 128);
         runs.observe(LIMIT as u64 + 2, Some(256), 128);
-        assert_eq!(runs.rows.len(), 512);
-        assert_eq!(runs.rows[256].packet, 256);
+        assert_eq!(runs.rows.as_ptr(), storage);
+        assert_eq!(runs.rows.len(), 4096);
+        assert_eq!(runs.rows[512].packet, 512);
         assert_eq!(runs.rows[LIMIT - 1].count, 2);
         assert_eq!(runs.omitted, 2);
     }

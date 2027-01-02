@@ -13,9 +13,9 @@ class LabelRuns(TestCase):
             rows = [f"system label runs: {n} retained, {omitted} packets omitted"]
             rows.extend(f"system label run: {i} 0 1" for i in range(n))
             return parse_runs("\n".join(rows), dict(packets=n, verified=n))
-        for count in (256, 257, 512):
+        for count in (256, 257, 512, 513, 4096):
             self.assertEqual(len(parse_count(count)), count)
-        for args in ((513, 0), (512, 1), (256, 1)):
+        for args in ((4097, 0), (4096, 1), (512, 1), (256, 1)):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 parse_count(*args)
 

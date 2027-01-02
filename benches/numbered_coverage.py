@@ -3,7 +3,7 @@ import re
 
 from numbered_returns import FRAMES, PACKET
 
-MAX_LABEL_RUNS = 512
+MAX_LABEL_RUNS = 4096
 
 
 def expand(data):
