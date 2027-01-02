@@ -58,6 +58,45 @@ class CompactXruns(unittest.TestCase):
         self.assertIsNone(pair["during"])
         self.assertIsNone(pair["following"])
 
+    def test_zero_windows_follow_deliveries_and_keep_missing_separate(self):
+        info = dict(empty="sized", count=2, following="verified", source="gap_plus_zeros")
+        self.edges[0].update(wait_ns=3100000, frames=144)
+        self.edges[1].update(frames=288)
+        self.ranges[0]["microphone"] = dict(gaps=[0])
+        self.ranges[2]["microphone"] = dict(gaps=[0])
+        def read(zeros):
+            return compact.compare("system", "node", self.cycles, self.edges, 30, self.ranges,
+                                   zero_returns=zeros)["zero_windows"]
+        self.assertIsNone(read(None))
+        self.assertEqual(read({}), [])
+        with self.assertRaisesRegex(ValueError, "unmatched zero"):
+            read({12: info})
+        zero, = read({10: info})
+        self.assertEqual(zero, dict(gap=0, empty="sized", packets=2, successor="verified",
+                                   source="gap_plus_zeros", gap_frames=144, missing=1, shared=1,
+                                   wait="reached", wait_ns=3100000, scope="matched",
+                                   during=1, following=1, change="rise", irregularity=None))
+        self.cycles[2]["inputs"]["node"] = 1
+        compact_row, = read({11: dict(info, count=1, following="rejected", source="unknown")})
+        self.assertEqual((compact_row["wait"], compact_row["wait_ns"]), ("below", None))
+        self.assertEqual((compact_row["change"], compact_row["following"]), ("flat", 3))
+        self.assertEqual((compact_row["missing"], compact_row["shared"]), (2, 0))
+
+    def test_repeated_zero_return_endpoint_never_selects_one_xrun_delta(self):
+        history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
+                   for i, (t, c) in enumerate(zip([0, 1, 2, 2, 3], [0, 0, 0, 1, 2]))]
+        edge = dict(packet_index=11, before=144, after=288, frames=128, wait_class="U")
+        info = dict(empty="unavailable", count=1, following="end", source="unknown")
+        def read():
+            row, = compact.compare("system", "node", history, [edge], 12, [],
+                                   zero_returns={11: info})["zero_windows"]
+            self.assertIsNone(row["during"])
+            self.assertIsNone(row["following"])
+            return row["change"], row["irregularity"]
+        self.assertEqual(read(), ("possible", "repeated_endpoint"))
+        history[-1]["sequence"] += 1
+        self.assertEqual(read(), ("unknown", "unbounded"))
+
     def test_outer_counts_are_relative_to_each_followers_lifetime(self):
         system, mic = compact.NODES
         graph = {"Dummy-Driver": (5,), system: (6,), mic: (7,)}

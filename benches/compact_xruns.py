@@ -32,7 +32,7 @@ def rejection_tick(match, observed):
     return "earlier" if index < right else "later"
 
 
-def compare(name, node, cycles, edges, packets, ranges, events=None):
+def compare(name, node, cycles, edges, packets, ranges, events=None, zero_returns=None):
     by_frame = defaultdict(list)
     for i, cycle in enumerate(cycles):
         by_frame[ticks(cycle["stamp"])].append(i)
@@ -40,12 +40,17 @@ def compare(name, node, cycles, edges, packets, ranges, events=None):
             raise ValueError("unordered profiler sequence")
     counts = [c["inputs"][node] for c in cycles]
     owned = Counter()
+    shared = Counter()
     for part in ranges:
         if name in part and len(part[name]["gaps"]) == 1:
-            owned[part[name]["gaps"][0]] += part["frames"]
+            owner, = part[name]["gaps"]
+            owned[owner] += part["frames"]
+            if all(key in part for key in INPUTS):
+                shared[owner] += part["frames"]
     scopes = Counter()
     windows = {}
     pairs = [] if events is not None else None
+    zeros = [] if zero_returns is not None else None
     rows = []
     for i, edge in enumerate(edges):
         match = scope(cycles, by_frame, edge["before"], edge["after"])
@@ -62,6 +67,20 @@ def compare(name, node, cycles, edges, packets, ranges, events=None):
             state = ("both" if after else "during") if during else ("after" if after else "neither")
         scopes[row["scope"]] += 1
         wait = WAITS[edge["wait_class"]]
+        # Only the first delivery of an accepted stereo zero run belongs
+        # to this raw gap. The following tick need not be its next packet.
+        if zero_returns and (zero := zero_returns.get(edge["packet_index"])) is not None:
+            change, clock = "unknown", None
+            if row["scope"] == "matched":
+                change = "rise" if row["xruns"] else "flat"
+            elif row["scope"] in ("irregular", "ambiguous"):
+                change, clock = endpoint_change(cycles, counts, by_frame, edge)
+            zeros.append(dict(gap=i, empty=zero["empty"], packets=zero["count"],
+                              successor=zero["following"], source=zero["source"],
+                              gap_frames=edge["frames"], missing=owned[i], shared=shared[i],
+                              wait=wait, wait_ns=edge.get("wait_ns"), scope=row["scope"],
+                              during=row.get("xruns"), following=row.get("next_xruns"),
+                              change=change, irregularity=clock))
         if events and (event := events.get(edge["packet_index"]+1)) is not None:
             if event["gap"] != i:
                 raise ValueError("repeat follows a different delivery")
@@ -85,7 +104,10 @@ def compare(name, node, cycles, edges, packets, ranges, events=None):
         raise ValueError("unaccounted follower xrun delta")
     if events is not None and len(pairs) != len(events):
         raise ValueError("unmatched repeat deliveries")
-    return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs)
+    if zeros is not None and len(zeros) != len(zero_returns):
+        raise ValueError("unmatched zero returns")
+    return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs,
+                zero_windows=zeros)
 
 
 def observed_clocks(records, graph):
@@ -245,7 +267,8 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
             raise ValueError("insufficient compact profiler coverage")
         edges = tracks[name]["gaps"]
         wait_classes(text, name, edges, summary[name]["detailed"])
-        view = compare(name, node, clocks[name], edges, sizes[name]["packets"], ranges, tracks[name]["events"])
+        view = compare(name, node, clocks[name], edges, sizes[name]["packets"], ranges,
+                       tracks[name]["events"], tracks[name].get("zero_returns"))
         pairs, counts = view["repeat_windows"], summary[name]["repeats"]
         if (pairs is None) != (counts is None) or pairs is not None and (
                 len(pairs) != counts["pairs"]
