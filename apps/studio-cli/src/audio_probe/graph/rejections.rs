@@ -169,7 +169,7 @@ impl Trace {
             };
             let before = coverage(gap.first_missing..row.first, &recording, losses);
             let repeated = coverage(row.first..row.first + row.frames, &recording, losses);
-            pairs.push((row.packet, before, repeated));
+            pairs.push((row, before, repeated));
         }
         // Once the detailed gap table is full, the independent rejection
         // snapshots still identify adjacent accepted returns by packet ID.
@@ -192,17 +192,33 @@ impl Trace {
                 };
                 let before = coverage(start..row.first, &recording, losses);
                 let repeated = coverage(row.first..row.first + row.frames, &recording, losses);
-                pairs.push((row.packet, before, repeated));
+                pairs.push((row, before, repeated));
             }
         }
         if pairs.len() as u64 != repeats {
             return writeln!(out, "{name} repeat coverage unavailable (incomplete trace).");
         }
-        for (packet, (before, lost), (repeated, missing)) in pairs {
+        for (row, (before, lost), (repeated, missing)) in pairs {
+            let packet = row.packet;
             writeln!(
                 out,
                 "{name} repeat coverage at packet {packet}: preceding gap {lost} of {before} frames missing, repeated position {missing} of {repeated} frames missing."
             )?;
+            // A repeated sample position alone does not imply an identical
+            // graph clock. Avoid inferring a shared callback or equal PCM.
+            if row.prior.is_some_and(|(_, tick, _)| tick == row.cycle) {
+                write!(
+                    out,
+                    "{name} packet {packet} and the preceding accepted packet shared a PipeWire clock reading."
+                )?;
+                if lost == row.frames && repeated == row.frames && missing == 0 {
+                    write!(
+                        out,
+                        " The preceding {lost} frames were missing. The repeated range was fully present."
+                    )?;
+                }
+                writeln!(out)?;
+            }
         }
         Ok(())
     }
@@ -457,7 +473,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             out,
-            b"System audio repeat coverage at packet 2: preceding gap 56 of 56 frames missing, repeated position 5 of 44 frames missing.\n"
+            b"System audio repeat coverage at packet 2: preceding gap 56 of 56 frames missing, repeated position 5 of 44 frames missing.\nSystem audio packet 2 and the preceding accepted packet shared a PipeWire clock reading.\n"
         );
         out.clear();
         dispatch.graph.trace = None;
@@ -474,6 +490,43 @@ mod tests {
             .write_repeat_mix(&mut out, "Microphone", dispatch, 200..300, &losses)
             .unwrap();
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn report_same_clock_separately_from_full_coverage_and_later_ticks() {
+        use super::super::super::EndpointStats;
+        use studio_core::audio::ClockedInput;
+
+        let mut endpoint = EndpointStats::default();
+        endpoint.dispatch.graph.enable_trace();
+        let mut input = ClockedInput::default();
+        for (index, start) in [0, 256, 256, 384, 640, 640].into_iter().enumerate() {
+            let cycle = if index == 5 { 768 } else { start };
+            let edge = Stats::test_boundary(clock(cycle), start, 128);
+            endpoint.dispatch.graph.observe_boundary(edge);
+            endpoint.observe(&mut input, start, &[[0.5; 2]; 128], false);
+        }
+        let dispatch = &endpoint.dispatch;
+        let trace = &dispatch.graph.rejections;
+        let losses = [128..256, 512..640];
+        let mut out = Vec::new();
+        trace
+            .write_repeat_mix(&mut out, "Mic", dispatch, 0..768, &losses)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("repeat coverage at packet").count(), 2);
+        assert_eq!(text.matches("shared a PipeWire clock reading").count(), 1);
+        assert!(text.contains(
+            "Mic packet 2 and the preceding accepted packet shared a PipeWire clock reading. The preceding 128 frames were missing. The repeated range was fully present."
+        ));
+
+        let mut out = Vec::new();
+        trace
+            .write_repeat_mix(&mut out, "Mic", dispatch, 128..350, &losses[..1])
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("shared a PipeWire clock reading"));
+        assert!(!text.contains("fully present"));
     }
 
     #[test]
@@ -504,7 +557,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             out,
-            b"Mic repeat coverage at packet 66: preceding gap 128 of 128 frames missing, repeated position 4 of 128 frames missing.\n"
+            b"Mic repeat coverage at packet 66: preceding gap 128 of 128 frames missing, repeated position 4 of 128 frames missing.\nMic packet 66 and the preceding accepted packet shared a PipeWire clock reading.\n"
         );
         dispatch.repeat_windows = Default::default();
         out.clear();
