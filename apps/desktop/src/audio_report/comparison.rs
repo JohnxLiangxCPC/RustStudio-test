@@ -356,20 +356,31 @@ impl Comparison {
         {
             return None;
         }
-        let before = previous.distinct()?;
-        let after = current.distinct()?;
-        if u128::from(after) * u128::from(previous.frames)
-            <= u128::from(before) * u128::from(current.frames)
-        {
-            return None;
-        }
-        let (old, new) = (previous.rate(before), current.rate(after));
-        // Suppress differences smaller than the displayed precision.
-        (old != new).then(|| {
-            format!(
+        let rise = |before: u64, after: u64| {
+            if u128::from(after) * u128::from(previous.frames)
+                <= u128::from(before) * u128::from(current.frames)
+            {
+                return None;
+            }
+            let (old, new) = (previous.rate(before), current.rate(after));
+            (old != new).then_some((old, new))
+        };
+        if let Some((old, new)) = rise(previous.distinct()?, current.distinct()?) {
+            return Some(format!(
                 "Saved buffer gaps rose from {old} to {new} ms/min with the short time slice on. Try turning it off for another take under similar load."
-            )
-        })
+            ));
+        }
+        // Greater overlap can hide a regression on either or even both inputs.
+        let affected = [0, 1].map(|i| rise(previous.holes[i], current.holes[i]));
+        let detail = match affected {
+            [Some(_), Some(_)] => String::from("Gap rates rose on both inputs"),
+            [Some((a, b)), None] => format!("System audio gaps rose from {a} to {b} ms/min"),
+            [None, Some((a, b))] => format!("Mic gaps rose from {a} to {b} ms/min"),
+            [None, None] => return None,
+        };
+        Some(format!(
+            "{detail} with the short time slice on. Compare both inputs before keeping this setting."
+        ))
     }
 
     pub(super) fn show(&self, ui: &mut Ui) {
@@ -1257,6 +1268,54 @@ mod tests {
         app.confirm = false;
         app.recorder.short_audio_slice = false;
         assert!(!shows_tip(&mut app));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn short_slice_tip_checks_each_input_even_when_combined_gaps_fall() {
+        let mut app = crate::Desktop::new(false);
+        let recorder = &mut app.recorder;
+        recorder.short_audio_slice = true;
+        super::super::tests::finish_take(recorder, 1);
+        let a = Saved {
+            mode: recorder.mode(),
+            request: recorder.audio_latency() as u32,
+            packets: [Some((128, 128)); 2],
+            worker_cpus: Some(3),
+            worker_cpus_at_open: Some(3),
+            ..take(48_000, [16, 16], 0)
+        };
+        let mut pair = Comparison::default();
+        pair.push(Some(a));
+        let mut b = Saved {
+            frames: 96_000,
+            holes: [32, 48],
+            shared: 32,
+            short_audio_slice: true,
+            ..a
+        };
+        pair.push(Some(b));
+        let note = pair.short_slice_tip(recorder).unwrap();
+        assert!(note.starts_with("Mic gaps rose from 20.00 to 30.00 ms/min"));
+        b.holes.swap(0, 1);
+        pair.current = Some(b);
+        let text = pair.short_slice_tip(recorder).unwrap();
+        assert!(text.starts_with("System audio gaps rose from 20.00 to 30.00 ms/min"));
+        b.holes = [48, 48];
+        pair.current = Some(b);
+        let text = pair.short_slice_tip(recorder).unwrap();
+        assert!(text.starts_with("Gap rates rose on both inputs"));
+        b.shared = 0;
+        pair.current = Some(b);
+        let text = pair.short_slice_tip(recorder).unwrap();
+        assert!(text.starts_with("Saved buffer gaps rose from 40.00 to 60.00 ms/min"));
+        b.shared = 49;
+        pair.current = Some(b);
+        assert!(pair.short_slice_tip(recorder).is_none());
+        b.shared = 32;
+        b.worker_cpus = None;
+        pair.current = Some(b);
+        assert!(pair.short_slice_tip(recorder).is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

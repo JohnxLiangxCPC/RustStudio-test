@@ -475,15 +475,27 @@ def check_slice_tip(text, takes):
     tips = re.findall(r"^Lite slice tip (.*)$", text, re.M)
     sizes = [value for take in takes for value in take["packets"]]
     fixed = len(set(sizes)) == 1 and sizes[0].isdigit() and int(sizes[0]) > 0
-    rates = []
-    for take in takes:
-        system, mic, shared = take["holes"]
-        rates.append(Fraction((system+mic-shared)*60000, take["decoded"]["pictures"]*1600))
-    old, new = ("<0.01" if 0 < rate < Fraction(1, 100) else f"{float(rate):.2f}" for rate in rates)
+    def increase(index):
+        rates = []
+        for take in takes:
+            system, mic, shared = take["holes"]
+            count = (system, mic, system+mic-shared)[index]
+            rates.append(Fraction(count*60000, take["decoded"]["pictures"]*1600))
+        old, new = ("<0.01" if 0 < rate < Fraction(1, 100) else f"{float(rate):.2f}" for rate in rates)
+        if rates[1] > rates[0] and old != new:
+            return f"gaps rose from {old} to {new} ms/min"
+
     expected = "none"
-    if fixed and rates[1] > rates[0] and old != new:
-        expected = (f"Saved buffer gaps rose from {old} to {new} ms/min with the short time slice on. "
-                    "Try turning it off for another take under similar load.")
+    if fixed:
+        system, mic, union = map(increase, range(3))
+        if union:
+            expected = (f"Saved buffer {union} with the short time slice on. "
+                        "Try turning it off for another take under similar load.")
+        elif system or mic:
+            detail = "Gap rates rose on both inputs" if system and mic else (
+                "System audio "+system if system else "Mic "+mic)
+            expected = (detail+" with the short time slice on. "
+                        "Compare both inputs before keeping this setting.")
     if tips != [expected]:
         raise ValueError("slice advice disagrees with saved gap rates")
     return expected != "none"

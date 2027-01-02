@@ -68,6 +68,22 @@ class PacketDuration(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(".", ".", 128, short_second=True, pause_short=True, uninterrupted=True)
 
+    def test_short_slice_compares_inputs_independently_of_increased_overlap(self):
+        from lite_compare import check_slice_tip
+        pair = [dict(packets=["128", "128"], holes=[16, 16, 0], decoded=dict(pictures=30)),
+                dict(packets=["128", "128"], decoded=dict(pictures=60))]
+        for holes, detail in (([32, 48, 32], "Mic gaps rose from 20.00 to 30.00 ms/min"),
+                              ([48, 32, 32], "System audio gaps rose from 20.00 to 30.00 ms/min"),
+                              ([48, 48, 32], "Gap rates rose on both inputs")):
+            pair[1]["holes"] = holes
+            tip = (f"Lite slice tip {detail} with the short time slice on. "
+                   "Compare both inputs before keeping this setting.\n")
+            self.assertTrue(check_slice_tip(tip, pair))
+            with self.assertRaises(ValueError):
+                check_slice_tip("Lite slice tip none\n", pair)
+        pair[1]["packets"][0] = "256"
+        self.assertFalse(check_slice_tip("Lite slice tip none\n", pair))
+
     def test_fixed_hint_requires_published_holes_on_the_short_input(self):
         from lite_compare import fixed_short_suggestions
         for holes, packets, mask in (([0, 128], ["128", "128"], 2),
