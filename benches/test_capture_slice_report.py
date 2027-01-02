@@ -222,6 +222,45 @@ class SliceSummary(TestCase):
         with self.assertRaises(ValueError):
             compact_positions(take)
 
+    def test_nearest_skip_partition_checks_unions_and_individual_inputs(self):
+        from capture_slice_report import distance_counts
+        from copy import deepcopy
+
+        def track(n):
+            return dict(observed=dict(mix_positions=dict(worker=dict(missing=n))))
+        positions = dict(missing_worker=12, shared_worker=7)
+        case = dict(compact_xruns=dict(system=track(8), microphone=track(11)))
+        unavailable = dict(skip_unmeasured=1, skip_unclassified=12)
+        self.assertEqual(distance_counts(case, positions), unavailable)
+        inside = dict(shared=6, system=1, microphone=2)
+        after = dict(shared=1, system=0, microphone=2)
+        window = dict(count=2, frames=16, missing=9, shared=6, with_loss=1, with_shared=1)
+        case["compact_skips"] = dict(windows=dict(repeat=window), outside=0, disconnected=0,
+                                     distances=dict(inside=inside, after_128=after))
+        result = distance_counts(case, positions)
+        self.assertEqual(result["skip_missing_after_128"], 3)
+        self.assertEqual(result["skip_shared_inside"], 6)
+        self.assertEqual(result["skip_intervals"], 2)
+        for key, bad in (("inside", dict(shared=6, system=0, microphone=3)),
+                         ("after_128", dict(after, shared=True)), ("other", after)):
+            altered = deepcopy(case)
+            altered["compact_skips"]["distances"][key] = bad
+            with self.assertRaises(ValueError):
+                distance_counts(altered, positions)
+        for key, value in (("shared", 5), ("with_loss", 3), ("count", True), ("missing", 10)):
+            altered = deepcopy(case)
+            altered["compact_skips"]["windows"]["repeat"][key] = value
+            with self.assertRaises(ValueError):
+                distance_counts(altered, positions)
+        case["compact_skips"]["outside"] = 1
+        with self.assertRaises(ValueError):
+            distance_counts(case, positions)
+        case["compact_skips"]["distances"] = None
+        self.assertEqual(distance_counts(case, positions), unavailable)
+        case["compact_skips"] = dict(windows={}, outside=0, disconnected=0,
+                                     distances=dict(no_skip=dict(shared=7, system=1, microphone=4)))
+        self.assertEqual(distance_counts(case, positions)["skip_missing_no_skip"], 12)
+
     def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
         from copy import deepcopy
 

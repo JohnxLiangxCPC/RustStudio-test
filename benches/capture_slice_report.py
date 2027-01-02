@@ -262,6 +262,60 @@ def compact_positions(take):
     return result
 
 
+def distance_counts(take, positions):
+    """Check skip intersections against independent per-input worker losses before pooling."""
+    if "missing_worker" not in positions:
+        return {}
+    skips = take.get("compact_skips")
+    if skips is None or "distances" not in skips:
+        return dict(skip_unmeasured=1, skip_unclassified=positions["missing_worker"])
+    check_counts({k: skips[k] for k in ("outside", "disconnected")})
+    rows = skips["distances"]
+    if skips["outside"] or skips["disconnected"]:
+        if rows is not None:
+            raise ValueError("cannot rank distances with incomplete driver observations")
+        return dict(skip_unmeasured=1, skip_unclassified=positions["missing_worker"])
+    windows = skips["windows"]
+    if not isinstance(windows, dict) or windows.keys()-{"repeat", "other", "unknown"}:
+        raise ValueError("invalid skip windows")
+    inside = Counter()
+    for item in windows.values():
+        if not isinstance(item, dict) or set(item) != {"count", "frames", "missing", "shared",
+                                                        "with_loss", "with_shared"}:
+            raise ValueError("invalid skip inventory")
+        check_counts(item)
+        if not (0 < item["count"] <= item["frames"]
+                and item["with_shared"] <= item["with_loss"] <= item["count"]
+                and item["shared"] <= item["missing"] <= item["frames"]
+                and item["with_shared"] <= item["shared"] and item["with_loss"] <= item["missing"]
+                and bool(item["with_loss"]) == bool(item["missing"])
+                and bool(item["with_shared"]) == bool(item["shared"])):
+            raise ValueError("inconsistent skip inventory")
+        inside.update(item)
+    labels = {"inside", "far", "before_128", "after_128", "tie_128", "before_256", "after_256", "tie_256"}
+    if not isinstance(rows, dict) or rows.keys()-(labels if windows else {"no_skip"}):
+        raise ValueError("invalid distance categories")
+    counts = dict(skip_measured=1, skip_intervals=inside["count"], skip_frames=inside["frames"])
+    channels = Counter()
+    for key, row in rows.items():
+        if not isinstance(row, dict) or set(row) != {"shared", "system", "microphone"}:
+            raise ValueError("invalid distance partition")
+        check_counts(row)
+        channels.update(row)
+        counts["skip_missing_"+key] = sum(row.values())
+        counts["skip_shared_"+key] = row["shared"]
+    if (counts.get("skip_missing_inside", 0) != inside["missing"]
+            or counts.get("skip_shared_inside", 0) != inside["shared"]
+            or sum(channels.values()) != positions["missing_worker"]
+            or channels["shared"] != positions["shared_worker"]):
+        raise ValueError("skip distances disagree with mix coverage")
+    for name in ("system", "microphone"):
+        track = take["compact_xruns"][name]["observed"]["mix_positions"]
+        if channels[name]+channels["shared"] != track.get("worker", {}).get("missing", 0):
+            raise ValueError("skip distances disagree with input coverage")
+    return counts
+
+
 def compact_schedule(take):
     """Use only the worker interval for xruns and both counter reads for rates."""
     if (take.get("profiler") is not True or take.get("gap_trace") is not True
@@ -272,6 +326,7 @@ def compact_schedule(take):
         raise ValueError("need uninterrupted numbered compact captures with stable startup slices")
     result = counter_bounds(take["capture_schedule"])
     result.update(compact_positions(take))
+    result.update(distance_counts(take, result))
     if sum(g["frames"] for g in take["compact_shared"]) != take["capture"]["both"]:
         raise ValueError("inconsistent shared loss")
     for name in ("system", "microphone"):
