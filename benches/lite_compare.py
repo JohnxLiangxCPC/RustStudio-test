@@ -609,6 +609,10 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         request(row["lite_compare"])
 
     try:
+        if row.get("retry_slice"):
+            # Do not try to link the short-lived streams from the failed preview.
+            marker = b"Lite restarted preview with inherited scheduling."
+            wait(lambda: marker in os.pread(log.fileno(), 1 << 20, 0))
         graph = connect()
         if any(held):
             row["owners"] = [verify_locks(json.loads(dump()), held[0])]
@@ -694,6 +698,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     second, = set(folder.iterdir())-{first, interrupted}
     log.seek(0)
     text = log.read()
+    restarted = text.splitlines().count("Lite restarted preview with inherited scheduling.")
+    if restarted != int(row.get("retry_slice", False)):
+        raise ValueError("unexpected number of scheduling retries")
     cancelled = text.splitlines().count("Lite retry preview cancelled before recording")
     if cancelled != int(row.get("cancel_retry", False)):
         raise ValueError("unexpected number of cancelled previews")
@@ -745,7 +752,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
         hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False,
-        cancel_retry=False, pause_short=False):
+        cancel_retry=False, pause_short=False, retry_slice=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 256, 512):
@@ -753,6 +760,11 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if retry_slice:
+        if (short_second or hold_second or pin_first or retry_between or second_request != 960
+                or repeat_period is not None or middle_period is not None):
+            raise ValueError("slice retry requires unchanged settings after fallback")
+        row["retry_slice"] = True
     if pause_short:
         if not short_second or uninterrupted:
             raise ValueError("second pause requires an interrupted short slice comparison")

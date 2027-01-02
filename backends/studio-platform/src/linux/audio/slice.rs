@@ -122,7 +122,11 @@ mod tests {
             super::super::AudioFailure::from_error(&error),
             Some(super::super::AudioFailure::ShortSlice(_))
         ));
-        assert!(error.to_string().contains("retry without --short-audio-slice"));
+        assert!(
+            error
+                .to_string()
+                .contains("retry without --short-audio-slice")
+        );
         let after = current().unwrap();
         assert_eq!(after.sched_runtime, before.sched_runtime);
         assert_eq!(after.sched_nice, before.sched_nice);

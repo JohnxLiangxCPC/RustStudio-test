@@ -1893,6 +1893,12 @@ fn lite_session() {
     } else if parent.is_some() && scenario == "lite-space-retry" {
         storage::retry_private(&ctx, &mut desktop);
         None
+    } else if parent.is_some()
+        && scenario == "lite-repeat"
+        && std::env::var_os("RUSTSTUDIO_PRIVATE_SLICE_RETRY").is_some()
+    {
+        retry::slice_private(&ctx, &mut desktop);
+        None
     } else if parent.is_some() && scenario == "lite-rate-retry" {
         retry::rate_private(&ctx, &mut desktop);
         None

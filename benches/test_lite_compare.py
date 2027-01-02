@@ -5,6 +5,18 @@ from lite_compare import check, single_worker_rates, worker_rates
 
 
 class PacketDuration(unittest.TestCase):
+    def test_slice_retry_excludes_other_changes(self):
+        from lite_compare import run
+        from unittest.mock import patch
+        with patch("pipewire_retry_recording.trial") as trial:
+            for option in (dict(short_second=True), dict(retry_between=True), dict(repeat_period=128),
+                           dict(hold_second=True), dict(second_request=1024), dict(pin_first=True)):
+                with self.subTest(option=option), self.assertRaises(ValueError):
+                    run(".", ".", 512, retry_slice=True, **option)
+            trial.assert_not_called()
+            self.assertTrue(run(".", ".", 512, retry_slice=True)["retry_slice"])
+            trial.assert_called_once()
+
     def test_short_slice_tip_tracks_distinct_duration_and_rounded_rates(self):
         from lite_compare import check_slice_tip, run
         pair = [dict(packets=["128", "128"], holes=[16, 16, 16], decoded=dict(pictures=30)),

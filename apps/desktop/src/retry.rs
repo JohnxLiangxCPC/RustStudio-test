@@ -425,6 +425,32 @@ pub(super) fn cursor_private(ctx: &egui::Context, desktop: &mut Desktop, include
     println!("Lite explicitly retried cursor={include} before manual preview.");
 }
 
+/// A nonzero nice value in the private session prevents a slice override.
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) fn slice_private(ctx: &egui::Context, desktop: &mut Desktop) {
+    use std::time::{Duration, Instant};
+
+    click_text(ctx, desktop, "Short audio time slice (experimental)");
+    assert!(desktop.recorder.short_audio_slice);
+    desktop.select_source();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while desktop.recorder.control().is_some() {
+        assert!(Instant::now() < deadline);
+        crate::draw(ctx, desktop, None, false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(desktop.recorder.slice_failure);
+    assert_eq!(desktop.recorder.frames, 0);
+    assert!(desktop.texture.is_none());
+    assert!(std::fs::read_dir(&desktop.folder).unwrap().next().is_none());
+    click_text(ctx, desktop, "Preview with default time slice");
+    let control = desktop.recorder.control().unwrap();
+    assert!(!control.short_audio_slice());
+    assert!(control.waiting() && desktop.recording_action().is_none());
+    assert!(!desktop.recorder.slice_failure && !desktop.recorder.short_audio_slice);
+    println!("Lite restarted preview with inherited scheduling.");
+}
+
 /// The private portal pauses only the first GStreamer preflight. The
 /// recorder must return its real typed timeout before any selection.
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]

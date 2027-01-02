@@ -1666,7 +1666,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         options = [scenario, folder] if native_priority is None else [priority_scenario, folder, str(level)]
 
         def launch(duration, args, output, stdin=sp.DEVNULL):
-            return start(["dbus-run-session", "--", portal, cli, str(pattern), str(duration),
+            prefix = ["nice", "-n", "5"] if row.get("retry_slice") else []
+            return start([*prefix, "dbus-run-session", "--", portal, cli, str(pattern), str(duration),
                           *args, "1", f"{row.get('draft_height', 720)}p{fps}"], audio, output, stdin=stdin)
 
         def wait(read, seconds=10):
@@ -1747,6 +1748,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "compare-saves"
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_SLICE_RETRY", None)
+            if row.get("retry_slice"):
+                audio["RUSTSTUDIO_PRIVATE_SLICE_RETRY"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_COMPARE_RETRY", None)
             audio.pop("RUSTSTUDIO_PRIVATE_COMPARE_CANCEL", None)
             if row.get("retry_between"):

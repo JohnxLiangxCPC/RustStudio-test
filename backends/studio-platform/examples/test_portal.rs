@@ -697,7 +697,8 @@ fn main() -> std::process::ExitCode {
         let attempts = if cancelled_retry {
             4
         } else if (scenario == "lite-repeat"
-            && env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").is_some())
+            && (env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").is_some()
+                || env::var_os("RUSTSTUDIO_PRIVATE_SLICE_RETRY").is_some()))
             || matches!(
                 scenario.to_str(),
                 Some(

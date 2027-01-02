@@ -1145,9 +1145,10 @@ mod tests {
         let shows_tip = |app: &mut crate::Desktop| {
             let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
             output.textures_delta.clear();
-            output.shapes.iter().any(|item| {
-                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == note)
-            })
+            output
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == note))
         };
         assert!(shows_tip(&mut app));
         app.confirm = true;
