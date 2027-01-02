@@ -960,8 +960,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             numbered["aac_silence"] = measure(numbered, tracks, report["files"], SECONDS*RATE, decoded)
         if decode_audio_gaps and tracks is not None:
             from full_hd_audio import decode_losses
+            confirmed = report.get("audio_server_pause", {}).get("mix_interval")
             report["aac_losses"], report["aac_cuts"] = decode_losses(
-                folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
+                folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac,
+                pause_end=confirmed[1] if confirmed else None)
             if report.get("labelled_switch") and "rejections" in report:
                 from numbered_blocks import compare as compare_blocks, match_mix
                 report["source_blocks"] = compare_blocks(text, report["input_sizes"]["system"],

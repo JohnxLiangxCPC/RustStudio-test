@@ -123,7 +123,31 @@ def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_rep
     return result
 
 
-def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=False, gst=False):
+def pause_recovery(start, frames, ranges, separate, joined, counts, presented):
+    """Compare the first 50 ms of sustained coverage against both AAC decode paths."""
+    from recording_content import decoded_recovery
+
+    if type(start) is not int or not 0 <= start < frames:
+        raise ValueError("invalid private pause reference")
+    stop = min(frames, start+48_000)
+    until = dict(system=start, microphone=start, both=start)
+    last = 0
+    for part in ranges:
+        a, b = part["start"], part["start"]+part["frames"]
+        if not last <= a < b <= frames or not ("system" in part or "microphone" in part):
+            raise ValueError("invalid pause mixer coverage")
+        last = b
+        for name, cursor in until.items():
+            if (name == "both" or name in part) and cursor < b and a < cursor+5*SHORT:
+                until[name] = b
+    delay = {name: end-start if end+5*SHORT <= stop else None for name, end in until.items()}
+    result = dict(start=start, checked_frames=stop-start, mixer=delay)
+    for mode, pcm in (("independent", separate), ("continuous", joined)):
+        result[mode] = decoded_recovery(pcm, start, stop, counts, presentation=presented)
+    return result
+
+
+def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=False, gst=False, pause_end=None):
     total, mix = mixer_report(text, tracks)
     if total != frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete mixer coverage for AAC comparison")
@@ -138,6 +162,9 @@ def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=Fa
     report = dict(edited=edited, cuts=[])
     losses = measure(separate, joined, counts, frames, mix["ranges"], presented=presented,
                      cut_report=report["cuts"], tracks=tracks)
+    if pause_end is not None:
+        report["pause_recovery"] = pause_recovery(pause_end, frames, mix["ranges"], separate, joined,
+                                                  counts, presented)
     if edited:
         from retry_edits import compare_segments
         report["segments"] = compare_segments(separate, joined, presented)

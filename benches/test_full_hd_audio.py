@@ -15,6 +15,39 @@ class DecodedLosses(unittest.TestCase):
     def setUp(self):
         self.pcm = array("f", [0.0]) * (5*2048)
 
+    def test_confirmed_stop_uses_joint_coverage_and_both_decoded_speakers(self):
+        from full_hd_audio import pause_recovery
+
+        start = 250
+        frames = start+8*SHORT
+        pcm = array("f", [0.0]) * (2*(LEAD_IN+start))
+        for i in range(frames-start):
+            value = sum(.2*math.sin(math.tau*hz*i/48000) for hz in (440, 660))
+            pcm.extend([value, value])
+        independent = pcm[:]
+        base = 2*(LEAD_IN+start)
+        independent[base+1:base+2*SHORT:2] = array("f", [0.0])*SHORT
+        # Each input returns within a short interval. The joint 50 ms
+        # stretch is interrupted again after system alone became stable.
+        ranges = [dict(start=start-20, frames=40, system={}),
+                  dict(start=start+30, frames=10, microphone={}),
+                  dict(start=start+5*SHORT+20, frames=10, microphone={})]
+        lengths = [LEAD_IN+start+2*SHORT, 6*SHORT]
+        result = pause_recovery(start, frames, ranges, independent, pcm, [3, 3], lengths)
+        self.assertEqual(result["mixer"], dict(system=20, microphone=None, both=None))
+        self.assertEqual(result["independent"]["delay"]["both"], SHORT)
+        self.assertEqual(result["continuous"]["delay"]["both"], 0)
+        self.assertEqual([r["frames"] for r in result["independent"]["files"]], [SHORT, 4*SHORT])
+        with self.assertRaises(ValueError):
+            pause_recovery(start, frames, ranges[::-1], independent, pcm, [3, 3], lengths)
+
+    def test_no_late_padding_confirmation_for_short_recovery(self):
+        from full_hd_audio import pause_recovery
+
+        result = pause_recovery(0, 5*SHORT-1, [], self.pcm, self.pcm, [5], None)
+        self.assertIsNone(result["mixer"]["both"])
+        self.assertIsNone(result["continuous"]["delay"]["both"])
+
     def test_compare_every_cut_even_without_mixer_loss(self):
         separate = self.pcm[:]
         separate[2*3072+1] = .25

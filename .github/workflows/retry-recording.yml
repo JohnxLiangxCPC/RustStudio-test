@@ -1,7 +1,7 @@
-name: Validate both pause clocks using the recording sample rate
+name: Check both stereo decodes and exact mixer recovery after private audio holds
 on:
   push:
-    branches: [probe/rate-checked-stop-963-20270102]
+    branches: [probe/pause-aac-recovery-964-20270102]
 permissions:
   contents: read
 env:
@@ -91,6 +91,14 @@ jobs:
               print("::notice::hold",ms,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),h.get("observed_ns"),h.get("mix_interval"),failure.get("repeated_edges"),r.get("rejected_mix"))
               try:
                   assert len(r["files"])==7 and h["requested_ms"]==ms
+                  from recording_content import tone_recovery
+                  q=r["aac_cuts"]["pause_recovery"]
+                  assert q["start"]==h["mix_interval"][1]
+                  print("::notice::recovery",ms,q["mixer"],[(x,q[x]["delay"],q[x]["files"]) for x in ("independent","continuous")])
+                  for x in ("independent","continuous"):
+                      assert tone_recovery(q[x]["flags"])==q[x]["delay"]
+                      assert q[x]["delay"]["both"] is not None and sum(z["frames"] for z in q[x]["files"])==2400
+                  assert q["mixer"]["both"] is not None
                   print("::notice::coverage",ms,pause_coverage(r))
                   if failure:
                       s=summarize(r)
