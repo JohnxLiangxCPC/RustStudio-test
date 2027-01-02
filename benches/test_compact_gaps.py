@@ -25,6 +25,33 @@ def fixture():
 
 
 class CompactGaps(unittest.TestCase):
+    def test_per_input_mix_capacity_keeps_complete_ranges_only(self):
+        from audio_gaps import mix_losses
+
+        def read(n, raw):
+            # Each classified run in the first half straddles one observed packet.
+            lines = ["system mix losses: unavailable", f"system mix ranges: {n} spans"] if raw else []
+            for i in range(n):
+                if raw:
+                    lines.append(f"system mix range: {4*i} for 3 frames")
+                elif i < 256:
+                    for j, state in enumerate(("unseen", "observed", "unseen")):
+                        lines.append(f"system mix loss: {4*i+j} for 1 frames, {state}")
+                else:
+                    lines.append(f"system mix loss: {4*i} for 3 frames, unseen")
+            if not raw:
+                lines.insert(0, f"system mix losses: {len(lines)} spans")
+            lines.append("microphone mix losses: 0 spans")
+            inputs = dict(system=dict(missing=3*n), microphone=dict(missing=0))
+            return mix_losses("\n".join(lines), inputs, 0, 4*n, check_longest=False,
+                              allow_unclassified=True)["system"]
+
+        self.assertEqual(len(read(512, True)["spans"]), 512)
+        self.assertEqual(len(read(512, False)["spans"]), 1024)
+        for raw in (True, False):
+            with self.assertRaises(ValueError):
+                read(513, raw)
+
     def test_unavailable_mix_ranges_are_distinct_from_invalid_totals(self):
         sizes = dict.fromkeys(compact.INPUTS, {})
         for total, summary, reason in (

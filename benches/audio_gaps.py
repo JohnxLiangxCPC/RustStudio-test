@@ -419,6 +419,11 @@ def interrupted_coverage(report, *, require_classes=False):
 
 
 # The reduced recording fixture reports positions without packet history.
+# Each of the 256 packet ranges can split a missing run at both ends.
+MIX_LIMIT = 512
+MIX_SPAN_LIMIT = MIX_LIMIT + 2*256
+
+
 def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, allow_unclassified=False):
     """Read optional Linux loss traces and check the actual intersection of both sources."""
     names = ("system", "microphone")
@@ -434,14 +439,14 @@ def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, 
         rows = [line for line in lines if line.startswith(name + " ")]
         fallback = [line for line in ranges if line.startswith(name + " ")]
         if fallback:
-            if rows != [f"{name} mix losses: unavailable"] or len(fallback) > 257:
+            if rows != [f"{name} mix losses: unavailable"] or len(fallback) > MIX_LIMIT+1:
                 raise ValueError(f"conflicting {name} mix ranges")
             rows = fallback
         elif rows == [f"{name} mix losses: unavailable"]:
             traces[name] = dict(complete=False)
             continue
         label = "ranges" if fallback else "losses"
-        if not rows or rows[0] != f"{name} mix {label}: {len(rows) - 1} spans" or len(rows) > 769:
+        if not rows or rows[0] != f"{name} mix {label}: {len(rows) - 1} spans" or len(rows) > MIX_SPAN_LIMIT+1:
             raise ValueError(f"incomplete {name} mix loss trace")
         intervals = []
         spans = []
@@ -471,7 +476,7 @@ def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, 
         track = inputs[name]
         longest = max(intervals, key=lambda item: item[1] - item[0], default=(None, None))
         width = longest[1] - longest[0] if intervals else 0
-        if (len(intervals) > 256 or sum(counts.values()) != track["missing"]
+        if (len(intervals) > MIX_LIMIT or sum(counts.values()) != track["missing"]
                 or (check_longest and width != track["longest_gap"])
                 or track.get("missing_runs", len(intervals)) != len(intervals)
                 or track.get("longest_gap_start", longest[0]) != longest[0]):

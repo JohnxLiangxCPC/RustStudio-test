@@ -325,10 +325,10 @@ impl SharedGaps {
         }
     }
 
-    /// The per-input mix trace keeps up to 256 ranges independently
+    /// The per-input mix trace keeps up to 512 ranges independently
     /// of the shorter shared and packet histories.
     pub fn traced_input() -> Self {
-        Self::with_limit(256)
+        Self::with_limit(512)
     }
 
     fn with_limit(trace_limit: usize) -> Self {
@@ -950,6 +950,22 @@ mod shared_hole_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn input_trace_holds_512_ranges_and_marks_the_next_omitted() {
+        let mut gaps = SharedGaps::traced_input();
+        let capacity = gaps.trace.as_ref().unwrap().capacity();
+        for i in 0..513 {
+            let first = i * FRAMES as u64;
+            let mut a = block(first, first, first + FRAMES as u64);
+            a.missing[0] &= !1;
+            gaps.observe(&a, &a).unwrap();
+            let (ranges, omitted) = gaps.trace().unwrap();
+            assert_eq!(ranges.len(), (i as usize + 1).min(512));
+            assert_eq!(omitted, u64::from(i == 512));
+        }
+        assert_eq!(gaps.trace.as_ref().unwrap().capacity(), capacity);
     }
 
     #[test]
