@@ -75,6 +75,60 @@ class Admission(unittest.TestCase):
             with self.assertRaises(ValueError):
                 packet_coverage(invalid, misses)
 
+    def test_negotiated_repeats_use_the_snapshot_packet_and_clip_both_intervals(self):
+        from fixture_admission import verify_packet_repeats
+        take = refused()
+        trace = take["rejections"]["system"]
+        row, = trace["rows"]
+        row.update(frames=512, start=32, reasons=[], mix_overlap=5)
+        gap = take["cycles"]["system"]["gaps"][0]
+        gap.update(start=-480, frames=512, prior_frames=512)
+        misses = take["cycles"]["system"]["mix_returns"]
+        misses[:] = [dict(start=0, end=37)]
+        event = dict(packet=22, frames=512)
+        trace["repeated_returns"] = dict(reported=1, snapshots=dict(rows=[event], omitted=0))
+        line = ("System audio repeat coverage at packet 22: preceding gap 32 of 32 frames missing, "
+                "repeated position 5 of 512 frames missing.")
+
+        def check(text=line):
+            return verify_packet_repeats(text, take["rejections"], take["cycles"])
+
+        self.assertEqual(check(), dict(system=[dict(packet=22, gap=0, prior=dict(positions=32, missing=32),
+                                                   repeat=dict(positions=512, missing=5))], microphone=[]))
+        for bad in ("", line.replace("5 of", "32 of"), line+"\n"+line, line.replace("22:", "21:")):
+            with self.assertRaises(ValueError):
+                check(bad)
+        for item, key, bad in ((trace["gap_packets"][0], "packet", 20), (event, "packet", 23),
+                               (row, "neighbors", []), (row, "reasons", ["pause"]), (gap, "start", -479),
+                               (trace["gap_packets"][0]["returning"], "accepted", False),
+                               (row, "mix_overlap", 4), (event, "frames", 256)):
+            with self.subTest(field=key):
+                old, item[key] = item[key], bad
+                with self.assertRaises(ValueError):
+                    check()
+                item[key] = old
+        trace["repeated_returns"].pop("snapshots")
+        with self.assertRaisesRegex(ValueError, "snapshots"):
+            check()
+        trace["omitted"] = 1
+        self.assertEqual(check(""), dict(microphone=[]))
+        with self.assertRaises(ValueError):
+            check()
+
+    def test_negotiated_repeat_outside_mix_can_follow_a_partially_visible_gap(self):
+        from fixture_admission import verify_packet_repeats
+        take = refused()
+        trace = take["rejections"]["system"]
+        trace["rows"][0].update(reasons=[], start=2880010)
+        trace["repeated_returns"] = dict(reported=1, snapshots=dict(rows=[dict(packet=22, frames=128)]))
+        track = take["cycles"]["system"]
+        track["gaps"][0]["start"] = 2879882
+        track["mix_returns"] = [dict(start=2879900, end=2880000)]
+        line = ("System audio repeat coverage at packet 22: preceding gap 100 of 118 frames missing, "
+                "repeated position 0 of 0 frames missing.")
+        rows = verify_packet_repeats(line, take["rejections"], take["cycles"])
+        self.assertEqual(rows["system"][0]["prior"]["missing"], 100)
+
     def test_wide_repeat_coverage_requires_fixed_width_on_both_inputs(self):
         from fixture_admission import verify_repeat_mix
         t = refused()

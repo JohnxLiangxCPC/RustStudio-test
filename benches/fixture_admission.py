@@ -94,6 +94,63 @@ def verify_mix(text, traces, tracks, *, coverage=distinct):
     return result
 
 
+def _repeat_line(prefix, packet, prior, repeat):
+    return (f'{prefix} at packet {packet}: preceding gap {prior["missing"]} '
+            f'of {prior["positions"]} frames missing, repeated position '
+            f'{repeat["missing"]} of {repeat["positions"]} frames missing.')
+
+
+def verify_packet_repeats(text, traces, tracks):
+    """Use per-delivery snapshots to identify equal-size triples in negotiated audio."""
+    result = {}
+    for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
+        trace, track = traces[name], tracks[name]
+        prefix = label+" repeat coverage"
+        lines = [line for line in text.splitlines() if line.startswith(prefix)]
+        if trace["omitted"]:
+            if lines:
+                raise ValueError("repeat coverage requires complete rejections")
+            continue
+        summary = trace.get("repeated_returns", {})
+        count = summary.get("reported", 0)
+        snapshots = summary.get("snapshots", {})
+        events = snapshots.get("rows", [])
+        if snapshots.get("omitted") or len(events) != count:
+            raise ValueError("incomplete repeat delivery snapshots")
+        rejected = {row["packet"]: row for row in trace["rows"]}
+        rows = result[name] = []
+        expected = []
+        for event in events:
+            packet, size = event["packet"], event["frames"]
+            row = rejected.get(packet)
+            if (not row or row["frames"] != size or row.get("start_step") != 0 or row["reasons"]
+                    or packet-1 in rejected or packet-2 in rejected):
+                raise ValueError("invalid rejected repeat delivery")
+            links = [link["gap"] for link in row["neighbors"] if link["role"] == "following"]
+            if len(links) != 1 or not 0 <= links[0] < len(trace.get("gap_packets", [])):
+                raise ValueError("missing unique gap before rejected repeat")
+            i = links[0]
+            pair, gap = trace["gap_packets"][i], track["gaps"][i]
+            if (pair["packet"] != packet-1 or not pair["prior"]["accepted"]
+                    or not pair["returning"]["accepted"] or pair.get("following", {}).get("accepted") is not False
+                    or gap["frames"] != size or gap["prior_frames"] != size or gap["start"]+size != row["start"]):
+                raise ValueError("inconsistent repeat gap")
+
+            def coverage(start):
+                left, right = max(start, 0), min(start+size, RATE*60)
+                lost = sum(max(0, min(m["end"], right)-max(m["start"], left)) for m in track["mix_returns"])
+                return dict(positions=max(0, right-left), missing=lost)
+
+            prior, repeat = coverage(gap["start"]), coverage(row["start"])
+            if repeat["missing"] != row["mix_overlap"]:
+                raise ValueError("inconsistent repeat loss")
+            rows.append(dict(packet=packet, gap=i, prior=prior, repeat=repeat))
+            expected.append(_repeat_line(prefix, packet, prior, repeat))
+        if lines != expected:
+            raise ValueError("inconsistent negotiated repeat coverage")
+    return result
+
+
 def verify_repeat_mix(text, take, tracks, *, period=PACKET):
     """Rebuild both sides of an equal-width repeat on a fixed-period route."""
     result = {}
@@ -122,9 +179,7 @@ def verify_repeat_mix(text, take, tracks, *, period=PACKET):
                 prior = distinct([gap], track["mix_returns"])
                 repeat = distinct([r], track["mix_returns"])
                 rows.append(dict(packet=r["packet"], gap=index, prior=prior, repeat=repeat))
-                expected.append(f'{prefix} at packet {r["packet"]}: preceding gap {prior["missing"]} '
-                                f'of {prior["positions"]} frames missing, repeated position '
-                                f'{repeat["missing"]} of {repeat["positions"]} frames missing.')
+                expected.append(_repeat_line(prefix, r["packet"], prior, repeat))
         if lines != expected or len(rows) != trace.get("repeated_returns", {}).get("reported", 0):
             raise ValueError("inconsistent repeat mix coverage")
     return result
