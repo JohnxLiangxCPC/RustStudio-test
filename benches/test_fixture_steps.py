@@ -62,6 +62,40 @@ system gap queue: 0 prior 1/1/64/32, next 1/1/64/32, successor unavailable"""
             with self.assertRaisesRegex(ValueError, "snapshots"):
                 self.analyze(bad)
 
+    def test_successor_matches_clock_queue_and_admission(self):
+        from fixture_steps import Reading, attach_successors
+        text = """system gap successors: 1 intervals
+system gap successor: 0 after 128 frames offset 0, cycle 128, driver 128
+system gap queues: 1 intervals (available/queued buffers/queued size/resampler frames)
+system gap queue: 0 prior 0/1/0/0, next 1/2/128/0, successor 0/1/0/32
+system post-gap packets: 1 intervals
+system post-gap packet: 0 packet 1 clock accepted, successor clock accepted, prior producer 4 ns, next return 70 ns, next dispatch 90 ns, elapsed 79 ns, CPU 3 ns, runnable wait 0 ns, timeslices 1"""
+        trace = [Reading(128, None, 0, 0, 0, 0, 0), Reading(128, 256, 256, 256, 128, 0, -128),
+                 Reading(128, 128, 128, 128, 0, 32, -32)]
+
+        def read(lines, terminal=False):
+            edge = dict(packet=1, prior=128, offset=128, cycle=256, driver=256)
+            admitted = dict(returning=dict(accepted=True))
+            if not terminal:
+                admitted["following"] = dict(accepted=True)
+            attach_successors(lines, "system", dict(min_frames=128, max_frames=128), [(0, 256)],
+                              trace[:2 if terminal else 3], [edge], [admitted])
+            return edge["dequeues"]
+
+        result = read(text)
+        self.assertEqual(result["queues"]["successor"]["buffered_frames"], 32)
+        self.assertEqual(result["post"]["scheduler"]["runnable_wait_ns"], 0)
+        for old, new in (("cycle 128", "cycle 127"), ("driver 128", "driver 256"),
+                         ("offset 0", "offset 1"), ("0/1/0/32", "0/1/0/31"),
+                         ("successor clock accepted", "successor clock rejected")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read(text.replace(old, new))
+        last = text.replace("after 128 frames offset 0, cycle 128, driver 128", "unavailable")
+        last = last.replace("0/1/0/32", "unavailable").split("successor clock")[0]
+        result = read(last+"successor clock unavailable, unavailable", terminal=True)
+        self.assertIsNone(result["successor"])
+        self.assertIsNone(result["queues"]["successor"])
+
     def test_microphone_control_with_compressed_steps(self):
         text = """microphone fixture steps: 2 runs, 0 packets omitted
 microphone fixture step: 1 256 - 0 0 0 0 -256

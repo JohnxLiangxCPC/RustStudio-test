@@ -68,6 +68,44 @@ def verify_snapshots(text, name, sizes, changes, data, gaps):
     return len(gaps)
 
 
+def attach_successors(text, name, sizes, pairs, data, gaps, admissions):
+    """Keep the next dequeue separate from the two deliveries spanning the hole."""
+    from pipewire_cycles import gap_successors, post_gap_packets
+    from probe_adjustments import gap_queues
+
+    trace = [(int(a), int(b), edge["offset"]) for (a, b), edge in zip(pairs, gaps, strict=True)]
+    report = dict(input_packets=len(data), timestamp_gaps=len(trace),
+                  packet_sizes=dict(minimum=sizes["min_frames"], maximum=sizes["max_frames"]))
+    buffers = [dict(previous_frames=e["prior"], native=dict(packet=e["packet"], cycle_step=e["cycle"],
+                                                            driver_step=e["driver"])) for e in gaps]
+    gap_successors(text, name, report, trace, buffers)
+    gap_queues(text, name, buffers, {})
+    post_gap_packets(text, name, buffers)
+    for edge, buffer, admission in zip(gaps, buffers, admissions, strict=True):
+        native = buffer["native"]
+        p = edge["packet"]
+        successor = native["successor"]
+        queued = native["queues"]
+        if p+1 < len(data):
+            current, following = data[p:p+2]
+            if (successor["frames"] != current.width or successor["driver_step"] != following.driver
+                    or successor["cycle_step"] != following.cycle
+                    or successor["timestamp_offset"] != following.stamp-current.width
+                    or queued["successor"]["queued_size"] != following.queued
+                    or queued["successor"]["buffered_frames"] != following.buffered):
+                raise ValueError("successor disagrees with complete packet trace")
+        post = native.get("post_gap")
+        if post:
+            for label, role in (("clock", "returning"), ("successor_clock", "following")):
+                if post.get(label, "unknown") == "unknown":
+                    continue
+                expected = "unavailable" if role not in admission else (
+                    "accepted" if admission[role]["accepted"] else "rejected")
+                if post[label] != expected:
+                    raise ValueError("post-gap clock disagrees with admission")
+        edge["dequeues"] = dict(queues=queued, successor=successor, post=post)
+
+
 def explain(text, name, sizes, track, decisions):
     """Attribute signed differences in the timestamp formula, independently of clock admission."""
     data = readings(text, name, sizes)
@@ -115,4 +153,6 @@ def explain(text, name, sizes, track, decisions):
     result = dict(packets=len(data), edges=edges)
     if " gap queues:" in text or " gap queue:" in text:
         result["verified_snapshots"] = verify_snapshots(text, name, sizes, changes, data, gaps)
+        if f"{name} gap successors:" in text:
+            attach_successors(text, name, sizes, pairs, data, gaps, decisions.get("gap_packets", []))
     return result
