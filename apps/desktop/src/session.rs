@@ -154,6 +154,8 @@ pub struct Recorder {
     pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) audio_latency: studio_platform::linux::audio::AudioLatency,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    latency_suggestion: Option<studio_platform::linux::audio::AudioLatency>,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     #[cfg(windows)]
     pub(super) saved_playback_notice: Option<&'static str>,
@@ -220,6 +222,14 @@ impl Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub fn audio_latency(&self) -> studio_platform::linux::audio::AudioLatency {
         self.audio_latency
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub fn set_audio_latency(&mut self, latency: studio_platform::linux::audio::AudioLatency) {
+        if self.job.is_none() && self.audio_latency != latency {
+            self.audio_latency = latency;
+            self.latency_suggestion = None;
+        }
     }
 
     pub fn mode(&self) -> RecordingMode {
