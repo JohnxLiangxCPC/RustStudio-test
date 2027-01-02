@@ -34,8 +34,11 @@ def skips(first, second):
     return None
 
 
-def distinct(rows, misses):
-    """Enumerate the bounded set of retained positions in a minute of labelled playback."""
+def distinct(rows, misses, *, window=(0, RATE*60)):
+    """Count each covered frame once on this track, clipped to the chosen interval."""
+    left, right = window
+    if type(left) is not int or type(right) is not int or not 0 <= left < right <= RATE*60:
+        raise ValueError("invalid rejection window")
     positions = set()
     if len(rows) > 64:
         raise ValueError("too many retained rejections")
@@ -43,7 +46,7 @@ def distinct(rows, misses):
         a, length = row["start"], row["frames"]
         if type(a) is not int or type(length) is not int or length not in (128, 256):
             raise ValueError("invalid labelled rejection position")
-        positions.update(range(max(0, a), min(RATE*60, a+length)))
+        positions.update(range(max(left, a), min(right, a+length)))
     lost = sum(any(m["start"] <= i < m["end"] for m in misses) for i in positions)
     return dict(positions=len(positions), missing=lost)
 

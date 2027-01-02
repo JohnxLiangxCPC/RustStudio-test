@@ -40,6 +40,37 @@ def paused(edited=True):
 
 
 class RecoveredTones(unittest.TestCase):
+    def test_microphone_refusals_are_clipped_once_per_position(self):
+        t = paused()
+        # Last 40 frames of the stop lack microphone coverage. Both
+        # refused packets target the same 128 frames starting at 950.
+        mic = t["rejections"]["microphone"]
+        t["fixture_steps"]["microphone"]["edges"][:0] = [
+            dict(packet=p, offset=-128, cycle=0) for p in (7, 8)]
+        mic["rows"] = [dict(packet=p, frames=128, start=950, start_step=0, cycle_step=0,
+                            mix_overlap=78, neighbors=[]) for p in (7, 8)]
+        t["input_sizes"]["microphone"]["rejected_frames"] = 256
+        result = pause_coverage(t)["refusals"]
+        self.assertEqual(result["microphone"], dict(positions=90, missing=40,
+                         rows=[dict(packet=p, offset=-90, overlap=90) for p in (7, 8)]))
+        self.assertEqual(result["system"], dict(positions=0, missing=0, rows=[]))
+
+    def test_refusals_must_match_saved_pre_gain_positions(self):
+        t = paused()
+        t["pre_gain_labels"] = dict(pause=dict(refused=[]))
+        pause_coverage(t)
+        t["pre_gain_labels"]["pause"]["refused"].append(dict(packet=5, offset=0, overlap=0))
+        with self.assertRaisesRegex(ValueError, "pre-gain"):
+            pause_coverage(t)
+
+    def test_exclude_packets_touching_either_stop_boundary(self):
+        from fixture_admission import distinct
+        rows = [dict(start=n, frames=128) for n in (528, 1040)]
+        self.assertEqual(distinct(rows, [], window=(656, 1040)), dict(positions=0, missing=0))
+        for bad in ((0, 0), (2, 1), (-1, 5), (1, 2880001), (False, 1)):
+            with self.assertRaises(ValueError):
+                distinct(rows, [], window=bad)
+
     def test_pause_load_requires_live_encoder_and_cpu_evidence(self):
         t = paused()
         t["audio_server_pause"]["encoder_cpu"] = dict(inner_ns=0, outer_ns=100)

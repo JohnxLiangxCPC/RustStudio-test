@@ -1,5 +1,5 @@
 """Count real mixer losses and source skips around repeated 128-frame driver clocks."""
-from fixture_admission import labelled_blocks, review, skips
+from fixture_admission import distinct, labelled_blocks, review, skips
 from fixture_cadence import PACKET, RATE, TRACKS
 from fixture_windows import regions
 from full_hd_empty_schedule import bounds
@@ -120,6 +120,25 @@ def pause_load(take):
     return dict(fps=fps, frames=priority["frames"], **limits)
 
 
+def pause_refusals(take, tracks, start, end):
+    """Use raw packet positions, never infer arrival times from a packet index."""
+    result = {}
+    for name in TRACKS:
+        rejected = take["rejections"][name]["rows"]
+        counts = distinct(rejected, tracks[name]["mix_returns"], window=(start, end))
+        rows = []
+        for row in rejected:
+            a = row["start"]
+            overlap = max(0, min(end, a+row["frames"])-max(start, a))
+            rows.append(dict(packet=row["packet"], offset=a-end, overlap=overlap))
+        result[name] = dict(rows=rows, **counts)
+    if "pre_gain_labels" in take:
+        saved = take["pre_gain_labels"]["pause"]["refused"]
+        if saved != result["system"]["rows"] or any(type(x) is not int for r in saved for x in r.values()):
+            raise ValueError("disagreement with pre-gain refusal positions")
+    return result
+
+
 def pause_coverage(take):
     """Intersect the confirmed server stop with mix positions, independently of xrun timing."""
     review(take)
@@ -151,6 +170,7 @@ def pause_coverage(take):
         if overlap > 0:
             losses.append(dict(offset=start-a, overlap=overlap, **row))
     result = dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks, system_losses=losses)
+    result["refusals"] = pause_refusals(take, tracks, a, b)
     if encoder is not None:
         result["encoder"] = encoder
     return result
