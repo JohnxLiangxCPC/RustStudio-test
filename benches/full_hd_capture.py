@@ -829,6 +829,8 @@ def retain_labelled_packets(report, tracks, text):
                                              tracks["system"], report["rejections"]["system"])
     blocks = report["source_blocks"]
     blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
+    from fixture_iterations import attach as attach_iterations
+    attach_iterations(text, tracks)
     from full_hd_dispatch import verify_recovery, verify_shared_callbacks, verify_spacing
     report["shared_callbacks"] = verify_shared_callbacks(text, tracks)
     report["shared_spacing"] = verify_spacing(text, tracks)
