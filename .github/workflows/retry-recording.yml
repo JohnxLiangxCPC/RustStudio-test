@@ -1,7 +1,7 @@
-name: Compare entire runs of playback xruns with regular equal length controls
+name: Check rejection neighbors beside playback and paired scheduler observations
 on:
   push:
-    branches: [probe/xrun-sequences-989-20270102]
+    branches: [probe/episode-admission-990-20270102]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for mode in connect absent; do
+              for mode in absent connect; do
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0 --trace-encoder --rejoin-check $mode"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
@@ -84,20 +84,22 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_native import inspect
+          from fixture_admission import review
           from fixture_zero_neighbors import compare
           from collections import Counter
           assert len(rows)==2
-          for r,mode in zip(rows,("connect","absent")):
+          for r,mode in zip(rows,("absent","connect")):
               c=r.get("capture",{})
               u=r.get("rejoin",{}).get("workers",{})
               print("::notice::capture",mode,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"))
               try:
                   assert u["status"]=="observed" and len(r["files"])==7 and r["rejoin"]["mode"]==mode
                   q=inspect(r)
+                  admission=review(r)
                   nearby=compare(r)
                   v=u["playback"]
                   assert sum(v["counts"].values())==u["xruns"]["playback"]
-                  print("::notice::mix",mode,q["mix"],v["counts"],len(nearby),nearby[:8])
+                  print("::notice::mix",mode,q["mix"],v["counts"],len(nearby),nearby[:6],[(name,t["rejected"],t["near_gaps"],t["rows"][:6]) for name,t in admission.items() if name in ("system","microphone")])
                   episodes=[]
                   by_index={e["index"]:e for e in v["events"]}
                   def evidence(event):
