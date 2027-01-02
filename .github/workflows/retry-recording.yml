@@ -1,7 +1,7 @@
-name: Match every playback xrun to delivered labels and qualified wake times
+name: Compare paired waits across isolated playback counter rises
 on:
   push:
-    branches: [probe/reverse-xrun-986-20270102]
+    branches: [probe/playback-waits-987-20270102]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for mode in absent connect; do
+              for mode in connect absent; do
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0 --trace-encoder --rejoin-check $mode"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
@@ -87,7 +87,7 @@ jobs:
           from fixture_zero_neighbors import compare
           from collections import Counter
           assert len(rows)==2
-          for r,mode in zip(rows,("absent","connect")):
+          for r,mode in zip(rows,("connect","absent")):
               c=r.get("capture",{})
               u=r.get("rejoin",{}).get("workers",{})
               print("::notice::capture",mode,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"))
@@ -99,6 +99,8 @@ jobs:
                   assert sum(v["counts"].values())==u["xruns"]["playback"]
                   print("::notice::mix",mode,q["mix"],v["counts"],len(nearby),nearby[:8])
                   counts=Counter()
+                  contrasts=Counter()
+                  delays=[]
                   details=[]
                   def wake(x):
                       if x is None: return None
@@ -110,9 +112,15 @@ jobs:
                       sample=e["wakes"][1]
                       key=(e["kind"],sample["playback"]["signal_state"],sample["playback"].get("past_period"))
                       counts[key]+=1
+                      if e["control"]=="isolated":
+                          controls=[x["pair"] for x in e["periods"]]
+                          verdicts=tuple(e["wait_change"].values())+tuple(e["wake_change"].values())
+                          contrasts[(e["kind"],*verdicts)]+=1
+                          delays.append([e["index"],e["kind"],controls,verdicts,e["periods"][1]])
                       details.append([e["index"],e["kind"],e["step"],list(e["delta"].values()),*[neighbors(e[k]) for k in ("previous","packets","following")],list(map(wake,e["wakes"]))])
-                  print("::notice::timing",mode,dict(counts),len(details),details[:11])
-                  print("::notice::silent",mode,[(x["packet"],x["step"],x["paired"],x["wait_ns"],x["xruns"]["playback"]) for x in u["events"] if x["name"]=="system"][:12])
+                  print("::notice::timing",mode,dict(counts),len(details),details[:9])
+                  print("::notice::paired",mode,v["controls"],dict(contrasts),len(delays),delays[:10])
+                  print("silent",mode,[(x["packet"],x["step"],x["paired"],x["wait_ns"],x["xruns"]["playback"]) for x in u["events"] if x["name"]=="system"][:12])
               except Exception as exc:
                   print("::error::playback",mode,type(exc).__name__,str(exc)[:120])
                   raise

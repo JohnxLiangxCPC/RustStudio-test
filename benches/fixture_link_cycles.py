@@ -89,5 +89,7 @@ def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
         row["xruns"] = {key: values[i] for key, values in counts.items()}
     if window is not None and sizes is not None:
         from fixture_playback import attach
+        from fixture_playback_wait import compare
         attach(result, inner, records, text, sizes["system"])
+        compare(result, inner, timeline)
     return result
