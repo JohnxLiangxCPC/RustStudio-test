@@ -18,7 +18,7 @@ class AudioServerHold(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "test audio server pause"):
                 hd.trial(None, None, None, None, {}, **opts)
 
-    def test_only_single_unloaded_locked_switch_accepts_a_midpoint_server_pause(self):
+    def test_midpoint_pause_requires_locked_switch_and_verified_encoder_priority(self):
         from full_hd_player import SCHEDULE
         opts = dict(temporary_player=128, player_frames=256, recorder_lock=True, player_first=True,
                     numbered_returns=True, trace_cycles=True, paired_workers=True,
@@ -27,6 +27,13 @@ class AudioServerHold(unittest.TestCase):
         with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
             with self.assertRaisesRegex(RuntimeError, "start trial"):
                 hd.trial(None, None, None, None, {}, **opts)
+            loaded = dict(opts, extra_encoder=True, encoder_nice=0)
+            with self.assertRaisesRegex(RuntimeError, "start trial"):
+                hd.trial(None, None, None, None, {}, **loaded)
+            for change in (dict(encoder_batch=True), dict(encoder_fps=20), dict(encoder_nice=10),
+                           dict(trace_encoder=True)):
+                with self.assertRaisesRegex(ValueError, "test audio server pause"):
+                    hd.trial(None, None, None, None, {}, **(loaded | change))
             for key in ("player_first", "recorder_lock", "numbered_returns", "paired_workers", "extra_encoder"):
                 with self.subTest(key=key), self.assertRaisesRegex(ValueError, "test audio server pause"):
                     hd.trial(None, None, None, None, {}, **(opts | {key: not opts.get(key)}))
@@ -69,6 +76,33 @@ class AudioServerHold(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
                 server.hold(child, config, 8)
             self.assertEqual(send.call_args_list, [call(77, signal.SIGSTOP), call(77, signal.SIGCONT)])
+            close.assert_called_once_with(77)
+
+    def test_encoder_cpu_bracketed_by_confirmed_hold(self):
+        config = Path("audio.conf")
+        child = SimpleNamespace(args=["pipewire", "-c", config], poll=Mock(return_value=None), pid=42)
+        encoder = SimpleNamespace(poll=Mock(return_value=None))
+        with (patch("os.pidfd_open", return_value=77), patch("os.close"),
+              patch("signal.pidfd_send_signal") as send, patch("time.sleep"),
+              patch("pathlib.Path.read_text", return_value="State:\tT (stopped)"),
+              patch("time.monotonic_ns", side_effect=[0, 10, 8000010, 8000020]),
+              patch("encoder_activity.process_clock", return_value=9),
+              patch("time.clock_gettime_ns", side_effect=[100, 103, 108, 115])):
+            _, bounds = server.loaded_hold(child, config, 8, encoder)
+            self.assertEqual(bounds, dict(inner_ns=5, outer_ns=15))
+            self.assertEqual(send.call_args_list, [call(77, signal.SIGSTOP), call(77, signal.SIGCONT)])
+
+    def test_resume_on_encoder_sampling_error(self):
+        config = Path("audio.conf")
+        child = SimpleNamespace(args=["pipewire", "-c", config], poll=Mock(return_value=None), pid=42)
+        with (patch("os.pidfd_open", return_value=77), patch("os.close") as close,
+              patch("signal.pidfd_send_signal") as send, patch("time.sleep"),
+              patch("pathlib.Path.read_text", return_value="State:\tT (stopped)"),
+              patch("encoder_activity.process_clock", return_value=9),
+              patch("time.clock_gettime_ns", side_effect=[100, OSError("clock")])):
+            with self.assertRaises(OSError):
+                server.loaded_hold(child, config, 8, Mock())
+            self.assertEqual(send.call_args_list[-1], call(77, signal.SIGCONT))
             close.assert_called_once_with(77)
 
     def test_report_signed_distances_for_each_input_on_a_common_clock(self):

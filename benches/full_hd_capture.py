@@ -348,8 +348,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             raise ValueError("need a single traced 1 to 100 ms private player pause with 128-frame playback")
         schedule = (1, 25, SECONDS-2)
     audio_stop = None
+    pause_load = None
     if server_pause_ms is not None:
-        controlled = labelled_switch and paired_workers and player_first and recorder_lock and not extra_encoder
+        controlled = (labelled_switch and paired_workers and player_first and recorder_lock
+                      and (not extra_encoder or encoder_nice == 0 and not encoder_batch and encoder_fps in (25, 30)))
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
                 or temporary_player is not None and not controlled or reference_pause or trace_encoder):
             raise ValueError("need a traced 1 to 100 ms test audio server pause with stable playback")
@@ -537,7 +539,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                     except sp.TimeoutExpired:
                         if server_pause_ms is not None and second == 25:
                             from audio_server_hold import hold
-                            audio_stop = hold(audio_daemon, audio_config, server_pause_ms)
+                            if labelled_switch and extra_encoder:
+                                from audio_server_hold import loaded_hold
+                                audio_stop, pause_load = loaded_hold(audio_daemon, audio_config, server_pause_ms,
+                                                                    load.encoder)
+                            else:
+                                audio_stop = hold(audio_daemon, audio_config, server_pause_ms)
                             continue
                         if temporary_player is not None:
                             if second == (45 if player_first else 15):
@@ -634,6 +641,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             key = "audio_server_pause" if server_pause_ms is not None else "audio_player_pause"
             report[key] = dict(requested_ms=server_pause_ms or player_pause_ms,
                                **describe(audio_stop, points[0][1], points[1][0], text))
+            if pause_load is not None:
+                report[key]["encoder_cpu"] = pause_load
             if labelled_switch:
                 from lite_mixer_onsets import mix_origin
                 from pipewire_cycles import ticks

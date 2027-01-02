@@ -1,7 +1,7 @@
-name: Compare source continuity after three confirmed private server holds
+name: Verify paired encoder CPU bounds through a loaded audio interruption
 on:
   push:
-    branches: [probe/hold-labels-996-20270102]
+    branches: [probe/hold-encoder-997-20270102]
 permissions:
   contents: read
 env:
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               for ms in 8 14 22; do
-                opt="--audio-server-pause-ms $ms"
+                opt="--audio-server-pause-ms $ms --extra-encoder-fps 30 --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
               exit "$failed"
@@ -101,7 +101,7 @@ jobs:
                   a=recovery(r)
                   seen=r["pre_gain_labels"]
                   pause=seen["pause"]
-                  print("::notice::mix",ms,q["mix"],p["during"],a["mixer"],a["independent"]["delay"],a["continuous"]["delay"],[(n,admission[n]["rejected"],admission[n]["rows"][:5]) for n in ("system","microphone")])
+                  print("::notice::mix",ms,q["mix"],p["encoder"],p["during"],a["mixer"],a["independent"]["delay"],a["continuous"]["delay"],[(n,admission[n]["rejected"],admission[n]["rows"][:5]) for n in ("system","microphone")])
                   print("::notice::labels",ms,seen["totals"],pause,seen["refused"][:5],[(x["packet"],x["positions"]["start"],x["positions"]["within"],x["read"]["both"]) for x in r["stereo_returns"]["system"]["returns"]+r["stereo_returns"]["system"]["other_runs"]][:8])
                   assert sum(seen["totals"].values())==2880000 and sum(pause["after"].values())==48000
                   assert pause["during"].get("missing",0)==p["during"]["shared"]+p["during"]["system_only"]

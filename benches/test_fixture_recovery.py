@@ -40,6 +40,22 @@ def paused(edited=True):
 
 
 class RecoveredTones(unittest.TestCase):
+    def test_pause_load_requires_live_encoder_and_cpu_evidence(self):
+        t = paused()
+        t["audio_server_pause"]["encoder_cpu"] = dict(inner_ns=0, outer_ns=100)
+        with self.assertRaises(ValueError):
+            pause_coverage(t)
+        t.update(extra_encoder=True, extra_encoder_fps=30,
+                 priority=dict(encoder_nice=0, encoder_policy="other", capture_nice=0, frames=1710, cpu_ns=10000))
+        self.assertEqual(pause_coverage(t)["encoder"], dict(fps=30, frames=1710, inner_ns=0, outer_ns=100))
+        for changes in (dict(encoder_policy="batch"), dict(encoder_nice=10), dict(frames=0), dict(cpu_ns=0)):
+            with self.assertRaises(ValueError):
+                pause_coverage(dict(t, priority=t["priority"] | changes))
+        for bad in (None, {}, dict(inner_ns=3, outer_ns=1), dict(inner_ns=-1, outer_ns=12)):
+            t["audio_server_pause"]["encoder_cpu"] = bad
+            with self.assertRaises(ValueError):
+                pause_coverage(t)
+
     def test_tone_detection_does_not_exclude_an_88_frame_loss(self):
         for edited in (True, False):
             take = paused(edited)

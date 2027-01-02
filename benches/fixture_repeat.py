@@ -100,13 +100,34 @@ def partition(zone, tracks, verified, capture):
     return buckets, windows
 
 
+def pause_load(take):
+    """Keep unforced, unloaded stops separate from measured concurrent encoding."""
+    limits = take["audio_server_pause"].get("encoder_cpu")
+    if take["extra_encoder"] is False:
+        if limits is not None or take["extra_encoder_fps"] is not None:
+            raise ValueError("unexpected pause encoder")
+        return None
+    fps = take["extra_encoder_fps"]
+    priority = take.get("priority", {})
+    if (take["extra_encoder"] is not True or type(fps) is not int or fps not in (25, 30)
+            or not isinstance(limits, dict) or set(limits) != {"inner_ns", "outer_ns"}
+            or any(type(n) is not int or n < 0 for n in limits.values())
+            or limits["inner_ns"] > limits["outer_ns"]
+            or priority.get("encoder_nice") != 0 or priority.get("encoder_policy") != "other"
+            or priority.get("capture_nice") != 0 or priority.get("frames", 0) <= 0
+            or priority.get("cpu_ns", 0) <= 0):
+        raise ValueError("unverified pause encoder")
+    return dict(fps=fps, frames=priority["frames"], **limits)
+
+
 def pause_coverage(take):
     """Intersect the confirmed server stop with mix positions, independently of xrun timing."""
     review(take)
     tracks = take.get("cycles") or take["packets"]
     hold = take["audio_server_pause"]
     a, b = hold["mix_interval"]
-    if (take["extra_encoder"] or type(a) is not int or type(b) is not int or not 0 < a < b < RATE*60
+    encoder = pause_load(take)
+    if (type(a) is not int or type(b) is not int or not 0 < a < b < RATE*60
             or b-a != hold["confirmed_ticks"] or not 1 <= hold["requested_ms"] <= 100
             or hold["observed_ns"] < hold["requested_ms"]*10**6
             or abs((b-a)*10**9-hold["observed_ns"]*RATE) >= 10**9):
@@ -129,7 +150,10 @@ def pause_coverage(take):
         overlap = min(b, start+row["frames"])-max(a, start)
         if overlap > 0:
             losses.append(dict(offset=start-a, overlap=overlap, **row))
-    return dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks, system_losses=losses)
+    result = dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks, system_losses=losses)
+    if encoder is not None:
+        result["encoder"] = encoder
+    return result
 
 
 def summarize(take):
