@@ -516,6 +516,36 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "counter reset"):
             compact.loss_phases("system", "node", history, history[2:5], edges, [])
 
+    def test_link_rejected_packet_to_all_matching_groups_without_selecting_an_endpoint(self):
+        cycles = [dict(sequence=i, stamp=t, duration=144, inputs=dict(node=0))
+                  for i, t in enumerate([0, 3000000, 3000000, 6000000, 6000000, 6000001, 6000001,
+                                         9000000, 9000000, 12000000])]
+        edges = [dict(packet_index=3, before=144, after=288, wait_class="S"),
+                 dict(packet_index=5, before=288, after=576, wait_class="S")]
+        event = dict(gap=0, cycle=288, intact=True, prior=144, repeated=0,
+                     dispatch=None, channels={}, alignment={})
+
+        def check(events, packets=7):
+            return compact.compare("system", "node", cycles, edges, packets, [], events)
+
+        data = check({4: event, 6: dict(event, gap=1, cycle=432)})
+        prior, a, b, rejected = data["schedule_repeats"]
+        self.assertEqual(prior["deliveries"], [dict(packet=2, gap=0, role="prior")])
+        for row in (a, b):
+            self.assertEqual(row["relation"], "multiple")
+            self.assertEqual((row["observations"], row["tick_observations"]), (2, 4))
+            self.assertEqual(row["deliveries"], [dict(packet=3, gap=0, role="return"),
+                                                 dict(packet=4, gap=0, role="rejected"),
+                                                 dict(packet=4, gap=1, role="prior")])
+        self.assertEqual(rejected["deliveries"], [dict(packet=6, gap=1, role="rejected")])
+        self.assertIsNone(data["repeat_windows"][0]["during"])
+        self.assertEqual(data["repeat_windows"][0]["rejection_tick"], "unknown")
+        self.assertNotIn("6000000", str(data))
+        for events in (None, {}):
+            self.assertTrue(all("deliveries" not in r for r in check(events)["schedule_repeats"]))
+        with self.assertRaisesRegex(ValueError, "different delivery"):
+            check({6: dict(event, gap=1)}, packets=6)
+
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
         self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")

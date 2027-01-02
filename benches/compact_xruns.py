@@ -127,6 +127,27 @@ def schedule_repeats(cycles, by_frame, edges, counts, owned, shared, node):
     return rows
 
 
+def link_repeat_deliveries(groups, cycles, by_frame, edges, events):
+    """Associate observed ticks with packet IDs, never with an individual profiler sample."""
+    if not events or not groups:
+        return
+    matches = defaultdict(list)
+    for packet, event in events.items():
+        gap = event["gap"]
+        edge = edges[gap]
+        if packet != edge["packet_index"]+1:
+            raise ValueError("repeat packet does not follow its return")
+        for offset, role, tick in ((-2, "prior", edge["before"]), (-1, "return", edge["after"]),
+                                   (0, "rejected", event["cycle"])):
+            matches[tick].append(dict(gap=gap, packet=packet+offset, role=role))
+    for row in groups:
+        tick = ticks(cycles[row["start"]]["stamp"])
+        if tick in matches:
+            # Other nanosecond stamps can round to the same packet tick.
+            row["tick_observations"] = len(by_frame[tick])
+            row["deliveries"] = matches[tick]
+
+
 def compare(name, node, cycles, edges, packets, ranges, events=None, zero_returns=None, route=None):
     by_frame = defaultdict(list)
     for i, cycle in enumerate(cycles):
@@ -179,7 +200,7 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
             if route is not None:
                 zeros[-1]["route"] = route_window(route, match)
         if events and (event := events.get(edge["packet_index"]+1)) is not None:
-            if event["gap"] != i:
+            if event["gap"] != i or edge["packet_index"]+1 >= packets:
                 raise ValueError("repeat follows a different delivery")
             pairs.append(dict(gap=i, wait=wait, scope=row["scope"], during=row.get("xruns"),
                               following=row.get("next_xruns"), intact=event["intact"],
@@ -205,9 +226,10 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
         raise ValueError("unmatched repeat deliveries")
     if zeros is not None and len(zeros) != len(zero_returns):
         raise ValueError("unmatched zero returns")
+    groups = schedule_repeats(cycles, by_frame, edges, counts, owned, shared, node)
+    link_repeat_deliveries(groups, cycles, by_frame, edges, events)
     return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs,
-                zero_windows=zeros,
-                schedule_repeats=schedule_repeats(cycles, by_frame, edges, counts, owned, shared, node))
+                zero_windows=zeros, schedule_repeats=groups)
 
 
 def clock_history(records, lower, upper, graph, profile):
