@@ -1,7 +1,7 @@
-name: Check nominal frame intervals against independent clock and mix steps
+name: Cover encoder timing through temporary playback checkpoints
 on:
   push:
-    branches: [probe/frame-intervals-947-20270101]
+    branches: [probe/switch-cpu-948-20270102]
 permissions:
   contents: read
 env:
@@ -21,28 +21,8 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_fixture_admission test_fixture_cadence test_probe_handoffs test_probe_adjustments test_fixture_delivery test_probe_runnable test_audio_device_review test_probe_relink test_full_hd_capture test_full_hd_cycles test_fixture_steps test_native_dispatch test_node_wakeups test_clock_rejections 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_capture test_encoder_activity test_full_hd_player test_audio_server_hold test_full_hd_schedule test_lite_paired_schedule test_full_hd_lock test_fixture_cadence 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-          python3 -B - "$RUNNER_TEMP" <<'PY'
-          import json,sys
-          from pathlib import Path
-          from test_fixture_admission import refused
-          data=refused()
-          data.update(stage="profile", packets=data.pop("cycles"), discontinuity={"repeated_edges":2})
-          Path(sys.argv[1],"packet.json").write_text(json.dumps(data))
-          PY
-          python3 -B fixture_admission.py "$RUNNER_TEMP/packet.json" | python3 -B -c 'import json, sys; d=json.load(sys.stdin); assert d["stage"]=="profile" and d["system"]["near_gaps"]==1 and d["system"]["rows"][0]["mix_overlap"]==0; print("::notice::Synthetic repeated-clock report verified")'
-          python3 -B - <<'PY'
-          from fixture_cadence import frame_intervals, cadence
-          for events in (
-              [(92172,743),(130572,1043),(216972,1718),(696972,5468),(2341772,18318)],
-              [(931454,7298),(1776254,13898),(1920254,15023),(2323454,18173),(2448254,19148)],
-              [(90632,729),(1515272,11859),(2106504,16478)]):
-              data=frame_intervals([dict(start=a,returning=b) for a,b in events])
-              stats=cadence([a for a,b in events])
-              assert data["both"]==stats["multiples"] and sum(data.values())==stats["intervals"]
-              print("::notice::steps",events[0][0],data,stats["exact"])
-          PY

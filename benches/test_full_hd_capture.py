@@ -31,6 +31,17 @@ class MinuteTests(unittest.TestCase):
                 hd.trial(None, None, None, None, {}, player_frames=baseline, temporary_player=middle,
                          trace_cycles=True, aac_edits=True, decode_audio_gaps=True)
 
+    def test_encoder_clock_survives_player_schedule_with_worker_sampling(self):
+        options = dict(player_frames=256, temporary_player=128, player_first=True, recorder_lock=True,
+                       paired_workers=True, numbered_returns=True, trace_cycles=True, aac_edits=True,
+                       decode_audio_gaps=True, trace_encoder=True, extra_encoder=True)
+        with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+            with self.assertRaisesRegex(RuntimeError, "start trial"):
+                hd.trial(None, None, None, None, {}, **options)
+            for bad in (dict(extra_encoder=False), dict(trace_cycles=False), dict(reference_pause=True)):
+                with self.assertRaises(ValueError):
+                    hd.trial(None, None, None, None, {}, **(options | bad))
+
     def test_driver_trace_requires_continuous_short_period(self):
         for quantum, options in ((None, {}), (128, {}), (256, dict(trace_cycles=True)),
                                  (None, dict(trace_cycles=True, temporary_player=128))):

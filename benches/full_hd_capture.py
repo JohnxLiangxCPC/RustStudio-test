@@ -300,7 +300,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if (temporary_player not in (128, 256, 512) or quantum is not None
                 or (player_frames is not None and (player_frames not in (256, 512)
                                                    or player_frames <= temporary_player))
-                or reference_pause or trace_encoder or not (trace_cycles and decode_audio_gaps and aac_edits)):
+                or reference_pause or not (trace_cycles and decode_audio_gaps and aac_edits)):
             raise ValueError("need negotiated recording with traced edited audio and a single temporary player")
         schedule = SCHEDULE
     if recorder_lock and lock_period:
@@ -346,6 +346,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 or temporary_player is not None or reference_pause or trace_encoder):
             raise ValueError("need a traced 1 to 100 ms test audio server pause without other interruptions")
         schedule = (1, 25, SECONDS-2)
+    if trace_encoder and (not extra_encoder or not trace_cycles or reference_pause):
+        raise ValueError("encoder timing requires a continuous encoder and cycle trace")
     phase_points = []
     release = None
     with ExitStack() as stack:
@@ -515,11 +517,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 points = []
                 epoch = time.monotonic()
                 pause = None
-                activity_rows = None
+                activity_rows = [] if trace_encoder else None
                 for index, second in enumerate(schedule):
-                    if trace_encoder and points:
+                    if activity_rows is not None and points:
                         from encoder_activity import observe as observe_encoder
-                        activity_rows = observe_encoder(load.encoder, epoch+second)
+                        # Keep both sides of every join, leave and phase checkpoint.
+                        activity_rows.extend(observe_encoder(load.encoder, epoch+second))
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
