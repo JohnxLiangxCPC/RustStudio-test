@@ -111,6 +111,8 @@ pub struct Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) rate_failure: Option<RecordingMode>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) slice_failure: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) cursor_failure: Option<studio_platform::linux::CursorFailure>,
     #[cfg(any(
         windows,
@@ -404,6 +406,7 @@ impl Recorder {
             self.failed_hardware = None;
             self.rate_failure = None;
             self.cursor_failure = None;
+            self.slice_failure = false;
         }
         #[cfg(any(
             windows,
@@ -730,6 +733,13 @@ impl Recorder {
                     });
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
                 {
+                    use studio_platform::linux::audio::AudioFailure;
+                    self.slice_failure = job.control.short_audio_slice()
+                        && preview_only(&job.control)
+                        && matches!(
+                            AudioFailure::from_error(error),
+                            Some(AudioFailure::ShortSlice(_))
+                        );
                     self.cursor_failure = studio_platform::linux::CursorFailure::from_error(error);
                     self.rate_failure = job
                         .control

@@ -8,6 +8,8 @@ enum Retry {
     Current,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     Cursor(bool),
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    InheritedSlice,
     #[cfg(any(
         windows,
         all(target_os = "linux", feature = "linux-recording"),
@@ -158,6 +160,18 @@ impl Desktop {
                     retained(ui, &mut self.viewer, files, false);
                 }
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                if self.recorder.slice_failure && self.recorder.short_audio_slice {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(can_retry, egui::Button::new("Preview with default time slice"))
+                            .on_hover_text("Choose a source again. Recording waits for Record or F9.")
+                            .clicked()
+                        {
+                            retry = Some(Retry::InheritedSlice);
+                        }
+                        ui.label(RichText::new("Turns off Short audio time slice.").color(MUTED));
+                    });
+                }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
                 if let Some(failure) = self.recorder.cursor_failure {
                     use studio_platform::linux::CursorFailure;
                     let option = match (failure, self.cursor) {
@@ -269,6 +283,8 @@ impl Desktop {
                 Retry::Current => {}
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
                 Retry::Cursor(cursor) => self.cursor = cursor,
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                Retry::InheritedSlice => self.recorder.short_audio_slice = false,
                 #[cfg(any(
                     windows,
                     all(target_os = "linux", feature = "linux-recording"),
@@ -1400,6 +1416,61 @@ mod tests {
             assert!(!app.recorder.repeat_pending());
             check_failed_preflight(&mut app);
             assert!(root.path().read_dir().unwrap().next().is_none());
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn slice_retry_requires_a_rejected_request_and_an_explicit_click() {
+        use std::io;
+        use std::time::{Duration, Instant};
+        use studio_platform::linux::audio::AudioFailure;
+
+        let label = "Preview with default time slice";
+        for (requested, typed, action) in [
+            (false, true, None),
+            (true, false, None),
+            (true, true, Some("Retry preview")),
+            (true, true, Some(label)),
+        ] {
+            let mut app = Desktop::new(false);
+            let ctx = egui::Context::default();
+            app.recorder.short_audio_slice = requested;
+            app.recorder.hold_period = true;
+            app.recorder.launch("preview".into(), [100; 2], move |_| {
+                let error: io::Error =
+                    AudioFailure::ShortSlice(io::ErrorKind::Unsupported.into()).into();
+                Err(if typed {
+                    error
+                } else {
+                    io::Error::other(error.to_string())
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while app.recorder.control().is_some() {
+                assert!(Instant::now() < deadline);
+                app.recorder.poll();
+                std::thread::yield_now();
+            }
+            let offered = |app: &mut Desktop| {
+                crate::draw(&ctx, app, None, false).0.shapes.iter().any(
+                    |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label)
+                )
+            };
+            assert_eq!(offered(&mut app), action.is_some());
+            let Some(action) = action else { continue };
+            app.recorder.short_audio_slice = false;
+            assert!(!offered(&mut app));
+            app.recorder.short_audio_slice = true;
+            app.folder.clear();
+            click_text(&ctx, &mut app, label);
+            assert!(app.recorder.short_audio_slice);
+            assert!(app.recorder.control().is_none());
+            app.folder = "invalid\0folder".into();
+            click_text(&ctx, &mut app, action);
+            assert_eq!(app.recorder.short_audio_slice, action != label);
+            assert!(app.recorder.hold_period);
+            assert!(!app.recorder.slice_failure);
         }
     }
 

@@ -1,7 +1,7 @@
-name: Check typed scheduling errors and thread-local scheduling on Linux
+name: Check the explicit audio time slice preview retry and Linux workspace
 on:
   push:
-    branches: [probe/rejected-slice-1247-20270102]
+    branches: [probe/preview-fallback-1248-20270102]
 permissions:
   contents: read
 env:
@@ -17,6 +17,24 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Verify timings and loss partitions
+        shell: bash
+        run: |
+          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered/runs.rs
+          cd benches
+          python3 -B -m unittest test_lite_marker_context test_lite_input_marker test_lite_compare test_lite_retry_visibility test_lite_pause_retry test_lite_gap_markers test_compact_audio test_compact_source test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Identify locked workspace
         run: |
           echo "::notice::$(rustup show active-toolchain)"
@@ -33,11 +51,44 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Verify Linux worker scheduling and rejection
+      - name: Verify rejection transfers and saved history
         run: |
-          rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/{failure,slice}.rs
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- audio::slice:: audio::failure::
-          nice -n 5 python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- decline_nonzero_nice_without_adjusting_the_worker --ignored
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --bin studio-cli -- manual_restart_advice_requires_a_typed_audio_failure
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- recovery::
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- graph::rejections:: rejected_repeat_after_gap --test-threads=1
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording --bin desktop -- slice_retry_requires_a_rejected_request_and_an_explicit_click --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+
+
+      - name: Check native transfer formatting
+        if: always()
+        run: |
+          set -o pipefail
+          rustfmt --check --edition 2024 apps/studio-cli/src/audio_probe/graph/rejections.rs | tee "$RUNNER_TEMP/rustfmt" || {
+            head -55 "$RUNNER_TEMP/rustfmt" | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          }
+
+      - name: Inspect new timing lines
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import subprocess as sp,difflib,pathlib
+          for name in ("apps/desktop/src/session.rs","apps/desktop/src/retry.rs","apps/studio-cli/src/main.rs","apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","apps/desktop/src/audio_report.rs","apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/audio_probe/graph.rs","apps/studio-cli/src/control.rs"):
+              before=pathlib.Path(name).read_text().splitlines()
+              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
+              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
+                  if tag=="equal":continue
+                  if any(x in "\n".join(before[max(0,i-1):j+1]) for x in ("slice_failure","ShortSlice","slice_retry_requires","typed {","let Some(action) = action", "InheritedSlice","short_slice_tip", "shows_tip", "previous.worker_cpus_at_open", "Saved buffer gaps rose", "current.distinct", "comparable_packets", "fixed_packets_compare_worker", "u128::from(current.distinct", "First repeat dispatch", "Lite stopped dispatch", "queue_change", "first repeat dispatch", "DeliveryClock", "RepeatDispatch", "b.relative_to", "first_intervals", "return to first rejected repeat", "stopped interval", "fn check_repeat_interval", "copy_failure_audio", "Select source", "Return to first rejected repeat", "interval.is_some()", "first_repeat_timing", "graph_step:", "delivery_clock", "stream_step", "return to first rejected repeat", "impl std::fmt::Display for RepeatTiming")):
+                      print("::notice::",name,i,repr(before[i:j]),repr(after[k:l]))
+          PY
+      - name: Check the test portal format
+        if: always()
+        run: |
+          set -o pipefail
+          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs | tee "$RUNNER_TEMP/fmt" || { head -45 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'; exit 1; }
