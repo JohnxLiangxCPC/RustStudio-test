@@ -1,7 +1,7 @@
-name: Reconcile shifted timestamps with both worker and driver histories
+name: Check unmodified dual-route timing under two encoder loads
 on:
   push:
-    branches: [probe/repeat-step-timing-1022-20270102]
+    branches: [probe/natural-step-timing-1023-20270102]
 permissions:
   contents: read
 env:
@@ -41,23 +41,6 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-      - name: Shift three stamps per input in this disposable test build only
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("apps/studio-cli/src/audio_probe.rs")
-          s = p.read_text()
-          marker = "            // Only the first packet per input may start a new sequence."
-          assert s.count(marker) == 1
-          s = s.replace(marker, """            let mut packet = packet;
-                      let sequence = self.stats[i].stamps.packets;
-                      if (i == 0 && matches!(sequence, 1000 | 5000 | 9000))
-                          || (i == 1 && matches!(sequence, 3000 | 7000 | 11000)) {
-                          packet.first_sample += packet.samples.len() as u64;
-                      }
-          """ + marker)
-          p.write_text(s)
-          PY
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
@@ -81,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for setting in 128-25; do
+              for setting in 128-30 128-25; do
                 fps=${setting#*-}
                 n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
@@ -89,7 +72,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -103,32 +86,26 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_gap_audit import audit
-          assert len(rows)==1
+          assert len(rows)==2
           errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,)),1):
+          for num,(r,n) in enumerate(zip(rows,(128,128)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
               retained={}
               for name in ("system","microphone"):
                   report=r.get("rejections",{}).get(name,{}).get("repeated_returns",{})
                   retained[name]=[ [x["packet"],x["gap"],x["returned"],x["intact"]] for x in report.get("snapshots",{}).get("rows",[]) ]
-              print("::notice::retention",num,retained)
-              print("::notice::simulated",num,r.get("pre_gain_labels",{}).get("order_trial"),r.get("rejection_error"),list(r.keys())[-8:])
+              print("::notice::retention",num,retained,r.get("pre_gain_labels",{}).get("order_trial"))
               print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("repeat_skips"),r.get("repeat_mix"))
               try:
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
                   assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
-                  assert r["extra_encoder_fps"]==25 and r["priority"]["cpu_ns"]>0
+                  assert r["extra_encoder_fps"]==(30,25)[num-1] and r["priority"]["cpu_ns"]>0
                   seen=r["pre_gain_labels"]
                   for name in retained:
                       assert [x[0] for x in retained[name]]==[p["packet"] for p in r["repeat_mix"][name]]
                   assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==len(r["rejections"]["system"]["rows"])
-                  forced={1001,5001,9001}
-                  assert forced <= {row[0] for row in retained["system"]}
-                  assert all(row[3] for row in retained["system"] if row[0] in forced)
-                  assert forced <= set(seen["order_trial"]["packets"])
-                  assert sum(seen["order_trial"]["states"].values())==len(retained["system"])
                   direct=seen["adjacent"]
                   assert sum(direct["coverage"].values())==direct["distinct"]
                   from fixture_intact_report import summarize
@@ -138,15 +115,11 @@ jobs:
                   assert sum(seen["repeat_skips"]["states"].values())==len(r["repeat_mix"]["system"])
                   print("::notice::controls",num,recovery,direct,json.dumps(checks,separators=(",",":")))
                   data=audit(r)
-                  for name,selected in (("system",forced),("microphone",{3001,7001,11001})):
-                      chosen=[e for e in data[name]["repeats"] if e["packet"] in selected]
-                      print("::notice::timing",name,chosen)
-                      assert len(chosen)==3
-                      for e in chosen:
-                          assert e["terms"]==dict(delay=[n,-n]) and e["driver"]==[n,n] and e["intact"]
-                      data[name].pop("repeats")
                   for name in ("system","microphone"):
                       result=data[name]
+                      assert [e["packet"] for e in result.get("repeats",[])]==[row[0] for row in retained[name]]
+                      if name=="system" and retained[name]:
+                          assert sum(seen["order_trial"]["states"].values())==len(retained[name])
                       assert sum(g[3] for g in result["groups"])+result["unmatched_frames"]==c[name]
                   for name in ("system","microphone"):
                       data[name].pop("neighbors")
