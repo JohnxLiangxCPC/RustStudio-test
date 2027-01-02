@@ -1,7 +1,7 @@
-name: Match driver cycle identifiers across loaded capture recovery
+name: Cross-check all skipped driver slots against decoded recording mix intervals
 on:
   push:
-    branches: [probe/same-cycle-1239-20270102]
+    branches: [probe/skipped-mix-1240-20270102]
 permissions:
   contents: read
 env:
@@ -72,7 +72,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for mode in native inherited inherited native; do
+              for mode in inherited native native inherited; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
@@ -109,7 +109,7 @@ jobs:
               assert r["player_request"]==str(n)+"/48000"
               mode,condition,totals=recording_conditions(r)
               settings.add(condition)
-              assert mode==("native" if num in (1,4) else "inherited")
+              assert mode==("inherited" if num in (1,4) else "native")
               assert condition[1]==3
               result=[]
               for name in ["system","microphone"]:
@@ -299,11 +299,21 @@ jobs:
               assert sum(matched.values())==pos.get("flat_spacing_adjacent",0)
               for value,label in ((True,"same"),(False,"different"),(None,"unknown")):
                   assert sum(v for k,v in matched.items() if k[0] is value)==pos.get("flat_adjacent_cycle_"+label,0)
-              print("::notice::cycles",num,json.dumps(matched.most_common(),separators=(",",":")))
+              skipped=r["compact_skips"]
+              if skipped is not None:
+                  windows=skipped["windows"]
+                  assert sum(v["missing"] for v in windows.values())<=pos["missing_worker"]
+                  assert sum(v["shared"] for v in windows.values())<=pos["shared_worker"]
+                  for k,v in windows.items():
+                      assert 0<=v["with_shared"]<=v["with_loss"]<=v["count"]<=v["frames"]
+                      assert 0<=v["shared"]<=v["missing"]<=v["frames"]
+              else:
+                  assert pos["missing_worker"]==0
+              print("::notice::skips",num,json.dumps(skipped,separators=(",",":")))
           assert len(settings)==1
           from capture_slice_report import compare
           report=compare(rows,compact=True)
-          assert report["first"]=="native"
+          assert report["first"]=="inherited"
           metrics=["missing","missing_before","missing_worker","missing_after","missing_boundary","missing_unanchored","shared","shared_worker","shared_worker_gap_flat","shared_worker_gap_rise","shared_worker_gap_uncertain","system_worker_xruns","microphone_worker_xruns","wait_ms_per_second"]
           for mode in ("inherited","native"):
               data=report[mode]

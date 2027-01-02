@@ -392,6 +392,29 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaises(ValueError):
             compact.mix_positions([], 48, points[::-1])
 
+    def test_skipped_positions_include_steps_without_missing_audio(self):
+        # At 48 kHz each millisecond spans 48 frames. The first two skipped
+        # intervals share one missing range that crosses the intervening cycle.
+        cycles = [dict(sequence=i, stamp=t*10**6, duration=48)
+                  for i, t in enumerate((1, 3, 3, 5, 6, 8, 8, 10))]
+        parts = [dict(start=0, frames=48, system={}),
+                 dict(start=80, frames=75, system={}, microphone={}),
+                 dict(start=155, frames=37, microphone={}),
+                 dict(start=336, frames=48, system={})]
+        read = compact.skipped_positions
+        self.assertIsNone(read(cycles, parts, None, 432))
+        result = read(cycles, parts, 48, 432)
+        self.assertEqual(result["windows"], {
+            "repeat": dict(count=2, frames=96, missing=16, shared=16, with_loss=1, with_shared=1),
+            "other": dict(count=1, frames=48, missing=48, shared=11, with_loss=1, with_shared=1),
+            "unknown": dict(count=1, frames=48, missing=0, shared=0, with_loss=0, with_shared=0)})
+        self.assertEqual(read(cycles, [], 97, 382)["outside"], 2)
+        cycles = cycles[:2]+cycles[3:]
+        result = read(cycles, [], 48, 432)
+        self.assertEqual(result["disconnected"], 1)
+        self.assertEqual(result["windows"]["unknown"]["count"], 2)
+        self.assertNotIn("other", result["windows"])
+
     def test_mix_positions_round_to_half_open_sample_intervals(self):
         points = [(1_000_000, 1_000_001), (2_000_000, 2_000_001)]
         part = dict(start=0, frames=48, microphone=dict(gaps=[]))

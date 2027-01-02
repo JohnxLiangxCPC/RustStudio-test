@@ -856,11 +856,63 @@ def shared_losses(tracks, ranges):
     return rows
 
 
-def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
+def skipped_positions(worker, ranges, origin, frames):
+    """Intersect every observed driver skip with the saved mix, independent of gap ownership."""
+    from itertools import pairwise
+    if origin is None:
+        return None
+    result = dict(disconnected=0, outside=0, windows={})
+    cursor = 0
+    for index, (a, b) in enumerate(pairwise(worker), 1):
+        if b["sequence"] != a["sequence"]+1:
+            result["disconnected"] += 1
+            continue
+        start = ticks(a["stamp"])+a["duration"]-origin
+        stop = ticks(b["stamp"])-origin
+        if stop <= start:
+            continue
+        if start < 0 or stop > frames:
+            result["outside"] += 1
+            continue
+        following = worker[index+1] if index+1 < len(worker) else None
+        if following is None or following["sequence"] != b["sequence"]+1:
+            kind = "unknown"
+        elif b["stamp"] == following["stamp"]:
+            kind = "repeat"
+        else:
+            kind = "other"
+        # Both series are ordered and internally disjoint. A single missing
+        # range may extend into the next skipped interval.
+        while cursor < len(ranges) and ranges[cursor]["start"]+ranges[cursor]["frames"] <= start:
+            cursor += 1
+        missing = shared = 0
+        j = cursor
+        while j < len(ranges) and ranges[j]["start"] < stop:
+            part = ranges[j]
+            covered = min(stop, part["start"]+part["frames"])-max(start, part["start"])
+            missing += covered
+            if all(key in part for key in INPUTS):
+                shared += covered
+            j += 1
+        if not 0 <= shared <= missing <= stop-start:
+            raise ValueError("invalid skipped interval coverage")
+        row = result["windows"].setdefault(kind, dict(count=0, frames=0, missing=0, shared=0,
+                                                      with_loss=0, with_shared=0))
+        row["count"] += 1
+        row["frames"] += stop-start
+        row["missing"] += missing
+        row["shared"] += shared
+        row["with_loss"] += int(missing > 0)
+        row["with_shared"] += int(shared > 0)
+    return result
+
+
+def analyze(raw, graph, points, text, sizes, summary, tracks, ranges, frames):
     from lite_mixer_onsets import mix_origin
 
     first, last = points
-    positions = mix_positions(ranges, mix_origin(text, INPUTS), points)
+    origin = mix_origin(text, INPUTS)
+    positions = mix_positions(ranges, origin, points)
     profile = dict(separate="shared")
     records = json.load(raw)
     outer = observed_clocks(records, graph)
@@ -908,4 +960,4 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
     for view in result.values():
         if sum(v["shared"] for phase in view["observed"]["loss"].values() for v in phase.values()) != total:
             raise ValueError("shared loss disagrees with input phases")
-    return result, shared
+    return result, shared, skipped_positions(clocks["system"], ranges, origin, frames)

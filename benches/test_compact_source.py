@@ -137,7 +137,7 @@ system label run: 0 0 1"""
         report = dict(input_sizes=dict(system=sizes), capture={})
         track = dict(events={2: dict(cycle=12345)}, rejected={2})
         with (patch("compact_gaps.summarize", return_value=({}, {"system": track}, [])),
-              patch("compact_xruns.analyze", return_value=({"system": {"xruns": 3}}, [])) as compare,
+              patch("compact_xruns.analyze", return_value=({"system": {"xruns": 3}}, [], None)) as compare,
               patch.object(hd, "verify_files", return_value=[1]),
               patch.object(hd, "capture_schedule", return_value={"wait_ns": 17}),
               self.assertRaisesRegex(ValueError, "truncated system label runs")):
