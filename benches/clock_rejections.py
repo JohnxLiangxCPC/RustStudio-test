@@ -108,7 +108,7 @@ def check_snapshots(data, sizes, summary):
     remaining = dict(**summary["positions"], **{k: summary["windows"][k] for k in ("open", "occupied", "intact")})
     hidden = summary["windows"]["unavailable"]
     previous = -1
-    for row in data["rows"]:
+    for index, row in enumerate(data["rows"]):
         if not isinstance(row, dict) or set(row) != {"packet", "frames", "gap", "returned", "intact"}:
             raise ValueError("invalid repeat fields")
         p, n = row["packet"], row["frames"]
@@ -128,6 +128,10 @@ def check_snapshots(data, sizes, summary):
                 or gap["pending"] and returned["pending"] != n):
             raise ValueError("inconsistent repeat retention")
         unavailable = n-returned["equal"]-returned["different"]
+        if index == 0 and "first" in summary:
+            expected = dict(equal=returned["equal"], different=returned["different"], unavailable=unavailable)
+            if summary["first"] != expected:
+                raise ValueError("first comparison disagrees with repeat snapshot")
         intact = gap["open"] == n and not unavailable
         for k in ("open", "occupied"):
             remaining[k] -= gap[k]
@@ -210,15 +214,38 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted, *, current=Fal
     return dict(result, located=located, upper=upper)
 
 
+def check_first_repeat(summary, minimum, maximum, low, high):
+    """Intersect the first packet and remaining repeats with the whole-input budget."""
+    if "first" not in summary:
+        return
+    first = summary["first"]
+    if (not isinstance(first, dict) or set(first) != {"equal", "different", "unavailable"}
+            or any(type(v) is not int or v < 0 for v in first.values())):
+        raise ValueError("invalid first repeat comparison")
+    width = sum(first.values())
+    minimum = max(97, minimum)
+    remaining = summary["reported"]-1
+    if "positions" in summary:
+        totals = summary["positions"]
+        if any(first[k] > totals[k] for k in first):
+            raise ValueError("first repeat exceeds position counts")
+        total = sum(totals.values())
+        low, high = max(low, total), min(high, total)
+    if (not minimum <= width <= maximum
+            or max(low, width+remaining*minimum) > min(high, width+remaining*maximum)):
+        raise ValueError("impossible first repeat length")
+
+
 def repeat_summary(text, name, sizes):
     """Counters only. Device summaries lack the ordered deliveries needed to locate pairs."""
     prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    first = [line for line in text.splitlines() if line.startswith(f"{name} first rejected repeat")]
     positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
     windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
     if windows and not positions:
         raise ValueError("repeat windows without positions")
-    if not lines and positions:
+    if not lines and (positions or first):
         raise ValueError("repeat positions without packet count")
     if not lines:
         return None  # Zero is suppressed. Older binaries have no counter.
@@ -236,6 +263,13 @@ def repeat_summary(text, name, sizes):
         if not count*sizes["min_frames"] <= frames <= min(count*sizes["max_frames"], sizes["rejected_frames"]):
             raise ValueError("repeat positions disagree with packet sizes")
         result["positions"] = dict(equal=equal, different=different, unavailable=unavailable)
+    if first:
+        pattern = (rf"{name} first rejected repeat vs buffered audio: (\d{{1,20}}) identical, "
+                   r"(\d{1,20}) different, (\d{1,20}) unavailable stereo frames")
+        if len(first) != 1 or not (m := re.fullmatch(pattern, first[0])):
+            raise ValueError("invalid first rejected repeat")
+        result["first"] = dict(zip(("equal", "different", "unavailable"), map(int, m.groups()), strict=True))
+        check_first_repeat(result, sizes["min_frames"], sizes["max_frames"], 0, sizes["rejected_frames"])
     if windows:
         pattern = (rf"{name} rejected repeat windows: (\d{{1,20}}) open, (\d{{1,20}}) occupied, "
                    r"(\d{1,20}) unavailable, (\d{1,20}) intact pairs")

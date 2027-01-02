@@ -302,6 +302,48 @@ class DevicePacketReview(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review(dict(row, system=dict(track, **change)), "synthetic")
 
+    def test_first_repeat_survives_review_without_a_trace(self):
+        from probe_packets import attach_packets
+        base = self.sample()
+        track = base["system"]
+        track["timestamp_gaps"] = 1
+        track["coverage"]["accepted"] -= 704
+        track["coverage"]["measured"] -= RATE
+        track["coverage"]["pending"] += RATE-704
+        track["clock"].update(windows=3599, input_frames=HOUR-RATE, elapsed_ticks=HOUR-RATE)
+        track.pop("rejected_positions", None)
+        original = self.system.splitlines()[0].replace("172800608", "172799904")+"\n"
+        count = "system rejected repeated starts immediately after one-packet gaps: 1\n"
+        line = "system first rejected repeat vs buffered audio: 8 identical, 110 different, 10 unavailable stereo frames\n"
+        attach_packets(track, original+count+line, "system", 360002, 1, False)
+        saved = review(base, "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]
+        self.assertEqual(saved, dict(reported=1, first=dict(equal=8, different=110, unavailable=10)))
+        traced = self.system.replace("172800608", "172799904")
+        with self.assertRaisesRegex(ValueError, "exceeds all rejection"):
+            attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1),
+                           traced+count+line.replace("8 identical, 110", "9 identical, 109"),
+                           "system", 360002, 1, False)
+        for bad in (line, count+line*2, count+line.replace("110", "109"), count+line.replace("8 identical", "8")):
+            with self.assertRaises(ValueError):
+                attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1), original+bad,
+                               "system", 360002, 1, False)
+        for bad in (None, dict(equal=True, different=117, unavailable=10), dict(equal=128, different=0),
+                    dict(equal=0, different=127, unavailable=0), dict(equal=129, different=0, unavailable=-1)):
+            track["repeated_returns"]["first"] = bad
+            with self.assertRaises(ValueError):
+                review(base, "synthetic")
+
+    def test_first_comparison_must_leave_room_for_remaining_repeats(self):
+        from clock_rejections import check_first_repeat
+        first = dict(equal=256, different=0, unavailable=0)
+        summary = dict(reported=2, first=first)
+        check_first_repeat(summary, 128, 256, 384, 384)
+        with self.assertRaises(ValueError):
+            check_first_repeat(summary, 128, 256, 256, 383)
+        summary["positions"] = dict(equal=255, different=129, unavailable=0)
+        with self.assertRaises(ValueError):
+            check_first_repeat(summary, 128, 256, 256, 512)
+
     def test_review_preserves_snapshot_categories_without_raw_stamps(self):
         from copy import deepcopy
         from probe_packets import attach_packets
@@ -325,6 +367,13 @@ system repeat snapshot: packet 41 for 128 frames, gap 0 open, 0 occupied, 128 pa
         self.assertEqual(row["packet"], 41)
         self.assertEqual(row["gap"]["passed"], 128)
         self.assertFalse(row["intact"])
+        track["repeated_returns"]["first"] = dict(equal=8, different=110, unavailable=10)
+        self.assertEqual(review(base, "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]["first"],
+                         track["repeated_returns"]["first"])
+        from clock_rejections import check_snapshots
+        with self.assertRaisesRegex(ValueError, "first comparison"):
+            check_snapshots(saved["snapshots"], dict(packets=360002, min_frames=128, max_frames=480),
+                            dict(saved, first=dict(equal=9, different=109, unavailable=10)))
         self.assertNotIn("located", saved)
         self.assertNotIn("channels", saved)
         split = "system repeat channels: packet 41, 10 left only, 20 right only, 80 both differ\n"

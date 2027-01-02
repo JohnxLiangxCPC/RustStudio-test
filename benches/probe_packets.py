@@ -97,10 +97,11 @@ def checked_channels(rows, snapshots, positions):
 
 def checked_repeats(track):
     """A repeat consumes two accepted deliveries and one refusal, all of equal length."""
-    from clock_rejections import check_windows
+    from clock_rejections import check_first_repeat, check_windows
 
     repeat = track["repeated_returns"]
-    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows", "snapshots", "channels"}:
+    allowed = {"reported", "positions", "windows", "snapshots", "channels", "first"}
+    if not isinstance(repeat, dict) or not set(repeat) <= allowed:
         raise ValueError("invalid repeat fields")
     if "channels" in repeat and ("snapshots" not in repeat or "rejected_positions" not in track):
         raise ValueError("repeat channels require snapshots and input comparisons")
@@ -121,7 +122,17 @@ def checked_repeats(track):
     high = min(n*b, dropped-(rejected-n)*a, (kept-(accepted-2*n)*a)//2)
     if low > high:
         raise ValueError("repeat lengths disagree with accepted and rejected packets")
+    def check_budget(comparison):
+        if "rejected_positions" in track:
+            totals = rejected_samples(dict(rejected_positions=track["rejected_positions"], rejected_frames=dropped))
+            if (comparison["equal"] > track["rejected_positions"]["equal"]
+                    or any(comparison[k] > totals[k] for k in ("different", "unavailable"))):
+                raise ValueError("repeat comparison exceeds all rejection comparisons")
+
     if "positions" not in repeat:
+        check_first_repeat(repeat, a, b, low, high)
+        if "first" in repeat:
+            check_budget(repeat["first"])
         if "windows" in repeat or "snapshots" in repeat:
             raise ValueError("repeat windows without position counts")
         return
@@ -130,11 +141,8 @@ def checked_repeats(track):
             or any(type(v) is not int or v < 0 for v in positions.values())
             or not low <= sum(positions.values()) <= high):
         raise ValueError("impossible repeat position counts")
-    if "rejected_positions" in track:
-        totals = rejected_samples(dict(rejected_positions=track["rejected_positions"], rejected_frames=dropped))
-        if (positions["equal"] > track["rejected_positions"]["equal"]
-                or any(positions[k] > totals[k] for k in ("different", "unavailable"))):
-            raise ValueError("repeat comparison exceeds all rejection comparisons")
+    check_first_repeat(repeat, a, b, low, high)
+    check_budget(positions)
     limits = dict(min_frames=a, max_frames=b, packets=counts["raw"])
     if "windows" in repeat:
         check_windows(repeat["windows"], positions, n, limits)
