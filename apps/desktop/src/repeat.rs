@@ -99,7 +99,11 @@ pub(super) fn period_pair() -> Option<bool> {
     }
 }
 
-fn check_repeat_interval(report: &str, name: &str, dequeue: Option<studio_recorder::DequeueTiming>) {
+fn check_repeat_interval(
+    report: &str,
+    name: &str,
+    dequeue: Option<studio_recorder::DequeueTiming>,
+) {
     let interval = dequeue.and_then(|t| t.first_repeat_timing);
     let prefix = format!("Return to first rejected repeat  ·  {name}  ·  ");
     let mut intervals = report.lines().filter_map(|s| s.strip_prefix(&prefix));
