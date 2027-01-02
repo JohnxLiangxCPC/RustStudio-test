@@ -1,4 +1,4 @@
-"""Inspect the first delivered block after each raw gap on the locked 128-frame graph."""
+"""Inspect the first delivered block after each raw gap on fixed-period graphs."""
 from collections import Counter
 import re
 
@@ -33,7 +33,7 @@ def attach(text, name, steps, track):
         edge["native"] = dict(packet=int(packet), reasons=item["reasons"], available=item["available"])
 
 
-def declaration(edge, gap):
+def declaration(edge, gap, *, period=PACKET):
     native = edge["native"]
     prior, current = native["reasons"]
     left, right = native["available"]
@@ -47,7 +47,7 @@ def declaration(edge, gap):
     if status == "positioned":
         span = gap["empty_span"]
         text = f'{span["chunks"]} chunks {span["frames"]} frames at {span["offset"]}'
-    checked = empty_span(text, current, PACKET, gap["frames"])
+    checked = empty_span(text, current, period, gap["frames"])
     if checked != gap.get("empty_span", dict(status=status)) or checked["status"] != status:
         raise ValueError("inconsistent EMPTY declaration")
     return checked
@@ -60,27 +60,28 @@ def overlap(rows, start, end):
 def inspect(take):
     admission = review(take)
     tracks = take["cycles"] if take["stage"] == "complete" else take["packets"]
-    blocks = labelled_blocks(take)
+    period = take.get("numbered_period", PACKET)
+    blocks = labelled_blocks(take, period=period)
     verified = matches(source_evidence(take, tracks["system"]))
     buckets, _ = partition([(0, RATE*60, "outside")], tracks, verified, take["capture"])
     result = dict(stage=take["stage"], mix=buckets["outside"], tracks={})
     for name in TRACKS:
         rows = []
         for edge, gap in gaps(take["fixture_steps"][name], tracks[name]):
-            native = declaration(edge, gap)
+            native = declaration(edge, gap, period=period)
             packet = edge["packet"]
             start = gap["start"] + gap["frames"]
-            if (type(start) is not int or edge["width"] != PACKET or edge["prior"] != PACKET
+            if (type(start) is not int or edge["width"] != period or edge["prior"] != period
                     or type(gap["frames"]) is not int or gap["frames"] <= 96):
                 raise ValueError("invalid fixed-period return")
             row = dict(packet=packet, raw_end=start, gap_frames=gap["frames"], empty=native["status"],
                        reasons=edge["native"]["reasons"][1], accepted=edge["accepted"],
                        late_frames=edge["late_frames"], xrun_delta=edge["xrun_delta"], wait_ns=edge["wait_ns"])
             if name == "system":
-                row["block"] = returning_blocks(blocks, packet)
+                row["block"] = returning_blocks(blocks, packet, period=period)
             # Compare raw timestamps to both loss maps. A corrected packet can move or be refused.
-            if 0 <= start <= RATE*60-PACKET:
-                row["missing_at_raw_end"] = {n: overlap(tracks[n]["mix_returns"], start, start+PACKET)
+            if 0 <= start <= RATE*60-period:
+                row["missing_at_raw_end"] = {n: overlap(tracks[n]["mix_returns"], start, start+period)
                                              for n in TRACKS}
             rows.append(row)
         kinds = Counter((r["block"]["first"] if name == "system" else "unlabelled", r["empty"]) for r in rows)

@@ -6,20 +6,24 @@ from full_hd_empty_schedule import bounds
 from full_hd_repeat_report import audit
 
 
-def returning_blocks(blocks, packet):
+def returning_blocks(blocks, packet, *, period=PACKET):
     """Keep the first raw return distinct from the next verifiable source label."""
+    packet *= period//PACKET
     end = packet
     while end < len(blocks) and type(blocks[end]) is not int:
         end += 1
     prefix = blocks[packet:end]
-    return dict(first="labelled" if not prefix else prefix[0],
-                zero=prefix.count("zero"), unknown=prefix.count("unknown"),
-                first_label_after_packets=end-packet if end < len(blocks) else None)
+    result = dict(first="labelled" if not prefix else prefix[0],
+                  zero=prefix.count("zero"), unknown=prefix.count("unknown"))
+    key = "first_label_after_packets" if period == PACKET else "first_label_after_blocks"
+    result[key] = end-packet if end < len(blocks) else None
+    return result
 
 
 def source_evidence(take, track):
     """Only a complete loss with both neighbouring labels can confirm a raw skip."""
-    blocks = labelled_blocks(take)
+    period = take.get("numbered_period", PACKET)
+    blocks = labelled_blocks(take, period=period)
     edges = [row for row in take["fixture_steps"]["system"]["edges"] if "gap" in row]
     if len(edges) != len(track["gaps"]):
         raise ValueError("missing source gap")
@@ -41,8 +45,9 @@ def source_evidence(take, track):
         gap = track["gaps"][i]
         edge = edges[i]
         packet = edge["packet"]
-        prior, current = (v if type(v) is int else None for v in blocks[packet-1:packet+1])
-        row["return_blocks"] = returning_blocks(blocks, packet)
+        boundary = packet*(period//PACKET)
+        prior, current = (v if type(v) is int else None for v in blocks[boundary-1:boundary+1])
+        row["return_blocks"] = returning_blocks(blocks, packet, period=period)
         jump = skips(prior, current)
         left = None if None in (before, prior) else before-prior-PACKET+1
         right = None if None in (after, current) else after-current

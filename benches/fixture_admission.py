@@ -1,4 +1,4 @@
-"""Audit recorder decisions independently of profiler continuity on locked 128-frame takes."""
+"""Audit recorder decisions independently of profiler continuity on fixed-period takes."""
 from fixture_cadence import PACKET, RATE, TRACKS, verify_rejections
 from numbered_returns import FRAMES
 
@@ -27,8 +27,8 @@ def labelled_blocks(take, *, period=PACKET):
     return result
 
 
-def labels(take):
-    return [value if type(value) is int else None for value in labelled_blocks(take)]
+def labels(take, *, period=PACKET):
+    return [value if type(value) is int else None for value in labelled_blocks(take, period=period)]
 
 
 def skips(first, second):
@@ -118,12 +118,21 @@ def review(take):
         tracks = take["packets"]
     else:
         raise ValueError("missing recorder evidence")
-    if not take["labelled_switch"] or not take["locks"] or take["capture"]["frames"] != 1800:
-        raise ValueError("expected a complete minute of locked labelled packets")
+    period = take.get("numbered_period", PACKET)
+    if take["capture"]["frames"] != 1800:
+        raise ValueError("expected a complete minute of labelled packets")
+    if "numbered_period" in take:
+        if (take["locks"] != [] or take.get("labelled_switch") or take["quantum"] is not None
+                or take["temporary_player"] is not None or take["player_frames"] != period
+                or take["player_request"] != f"{period}/{RATE}" or "rejoin" in take):
+            raise ValueError("expected a single unlocked player")
+    elif not take["labelled_switch"] or not take["locks"]:
+        raise ValueError("expected locked labelled packets")
     result = dict(stage=stage)
     for name in TRACKS:
-        near = verify_rejections(take, name)
-        source = labels(take) if name == "system" else None
+        near = verify_rejections(take, name, period=period)
+        stride = period//PACKET
+        source = labels(take, period=period) if name == "system" else None
         count = take["input_sizes"][name]["packets"]
         edges = {}
         last = 0
@@ -149,15 +158,15 @@ def review(take):
             p, start = row["packet"], row["start"]
             if type(start) is not int or abs(start) >= 2**64:
                 raise ValueError("invalid relative position")
-            overlap = sum(max(0, min(b, start+PACKET)-max(a, start)) for a, b in intervals)
+            overlap = sum(max(0, min(b, start+period)-max(a, start)) for a, b in intervals)
             if overlap != row["mix_overlap"]:
                 raise ValueError("wrong rejected range overlap")
             # Unlisted edges in a complete compressed trace have ordinary steps.
             edge = edges.get(p)
             step = cycle = None
             if p:
-                step = PACKET+edge["offset"] if edge else PACKET
-                cycle = edge["cycle"] if edge else PACKET
+                step = period+edge["offset"] if edge else period
+                cycle = edge["cycle"] if edge else period
                 if any(type(x) is not int or abs(x) >= 2**64 for x in (step, cycle)):
                     raise ValueError("invalid clock steps")
             if (row.get("start_step"), row.get("cycle_step")) != (step, cycle):
@@ -165,8 +174,9 @@ def review(take):
             event = dict(packet=p, start_step=step, cycle_step=cycle, mix_overlap=overlap,
                          neighbors=row["neighbors"])
             if source is not None:
-                before = skips(source[p-1], source[p]) if p else None
-                after = skips(source[p], source[p+1]) if p+1 < count else None
+                left, right = p*stride, (p+1)*stride
+                before = skips(source[left-1], source[left]) if p else None
+                after = skips(source[right-1], source[right]) if p+1 < count else None
                 for index, delta in ((p, before), (p+1, after)):
                     if ((index in edges and edges[index]["source_skip"] != delta)
                             or (index not in edges and delta)):

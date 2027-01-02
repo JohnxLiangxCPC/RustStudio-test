@@ -1,7 +1,7 @@
-name: Compare two negotiated playback periods under identical load
+name: Check source boundaries and worker delays in reverse playback order
 on:
   push:
-    branches: [probe/player-periods-1009-20270102]
+    branches: [probe/worker-periods-1010-20270102]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for n in 128 256 256 128; do
+              for n in 256 128 128 256; do
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames $n --numbered-returns --paired-workers $opt || failed=1
               done
@@ -83,9 +83,10 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
+          from fixture_gap_audit import audit
           assert len(rows)==4
           errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,256,256,128)),1):
+          for num,(r,n) in enumerate(zip(rows,(256,128,128,256)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
               print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("refused"),r.get("repeat_mix"))
@@ -96,9 +97,13 @@ jobs:
                   seen=r["pre_gain_labels"]
                   assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==len(r["rejections"]["system"]["rows"])
-                  print("::notice::frames",num,n,seen["totals"],u["samples"],u["span_ns"],r["source_blocks"]["mix"],u["gap_windows"])
+                  data=audit(r)
+                  for name in ("system","microphone"):
+                      result=data[name]
+                      assert sum(g[3] for g in result["groups"])+result["unmatched_frames"]==c[name]
+                  print("::notice::frames",num,n,seen["totals"],u["samples"],u["span_ns"],data)
               except Exception as exc:
-                  print("::error::take",num,type(exc).__name__,str(exc)[:120])
+                  print("::error::take",num,type(exc).__name__,str(exc)[:120],[(f.name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-3:]])
                   errors+=1
           assert not errors and all(r["stage"]=="complete" for r in rows)
           PY

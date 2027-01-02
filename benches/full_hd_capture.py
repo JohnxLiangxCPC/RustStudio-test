@@ -1119,7 +1119,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-gap-trace", action="store_true",
                         help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--numbered-returns", action="store_true",
-                        help="label system playback in the 128-frame cycle control or 256/128 player switch")
+                        help="label system playback during a cycle control, paired 128/256-frame capture or player switch")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-driver-timers", action="store_true",

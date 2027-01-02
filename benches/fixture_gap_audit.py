@@ -7,24 +7,24 @@ from fixture_repeat import matches, source_evidence
 from numbered_route import ROLES
 
 
-def wait_band(pair):
+def wait_band(pair, period=PACKET):
     lo, hi = pair
     if (any(type(n) is not int or n < 0 for n in pair if n is not None)
             or None not in pair and lo > hi):
         raise ValueError("invalid wait bounds")
-    if lo is not None and lo*RATE >= PACKET*10**9:
+    if lo is not None and lo*RATE >= period*10**9:
         return "long"
-    if hi is not None and hi*RATE < PACKET*10**9:
+    if hi is not None and hi*RATE < period*10**9:
         return "short"
     return "unknown"
 
 
-def check_window(row, edge, name):
+def check_window(row, edge, name, period=PACKET):
     if (type(row["packet"]) is not int or type(row["step"]) is not int
             or (row["packet"], row["step"]) != (edge["packet"], edge["cycle"])):
         raise ValueError("wrong return interval")
     waits = row.get("wait_bounds_ns")
-    pair = None if waits is None else "_".join(wait_band(waits[k]) for k in ("server", "capture"))
+    pair = None if waits is None else "_".join(wait_band(waits[k], period) for k in ("server", "capture"))
     if pair != row["paired"] or row["step"] <= 0 and pair is not None:
         raise ValueError("inconsistent worker interval")
     readings = row["xruns"]
@@ -54,7 +54,13 @@ def check_window(row, edge, name):
 
 def audit(take):
     report = inspect(take)
-    workers = take["rejoin"]["workers"]
+    period = take.get("numbered_period", PACKET)
+    if "numbered_period" in take:
+        workers = take["period_workers"]
+        if workers.get("period") != period or workers["span_ns"] < 55*10**9:
+            raise ValueError("incomplete worker period evidence")
+    else:
+        workers = take["rejoin"]["workers"]
     if workers["status"] != "observed" or "audio_server_pause" in take or "audio_player_pause" in take:
         raise ValueError("expected an unforced worker observation")
     tracks = take["cycles"] if take["stage"] == "complete" else take["packets"]
@@ -74,7 +80,7 @@ def audit(take):
             for k in r["neighbors"]:
                 neighbors.setdefault(k["gap"], []).append([r["packet"], k["role"], r["mix_overlap"]])
         for i, (w, e, raw) in enumerate(zip(spans, edges, rows, strict=True)):
-            state = check_window(w, e, name)
+            state = check_window(w, e, name, period)
             end = raw["raw_end"]
             start = end-raw["gap_frames"]
             key = (i, start, end)
