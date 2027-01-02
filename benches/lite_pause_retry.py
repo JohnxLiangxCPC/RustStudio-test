@@ -446,7 +446,9 @@ def verify_repeats(trace, output, action, inputs):
         report = dict(packets=count)
         if count:
             equal, different, unavailable = map(int, match.groups()[1:])
-            if not 1 <= equal+different+unavailable <= 9600:
+            # A one-packet jump at or below the clock tolerance cannot
+            # qualify for the repeat-after-gap counter.
+            if not 96 < equal+different+unavailable <= 9600:
                 raise ValueError("invalid first repeat length on retry")
             report["first"] = dict(equal=equal, different=different, unavailable=unavailable)
             expected.append(f"{total}  ·  {label}  ·  {count} immediately after a one-packet gap. "

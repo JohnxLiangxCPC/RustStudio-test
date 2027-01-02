@@ -29,12 +29,22 @@ Lite archived First rejected repeat  ·  System audio  ·  Compared with buffere
         self.assertEqual(old["system"]["rejected_repeats"]["first"]["different"], 120)
         self.assertIsNone(old["microphone"]["rejected_repeats"])
         self.assertEqual(new["system"]["rejected_repeats"], dict(packets=0))
+        # On a microphone switch the same label can describe a different device.
+        # Reusing a valid first-take row on the new input must still fail.
+        mic = text.replace("System audio", "Microphone")
+        original = first.replace("system 1 8 120 0", "system 0").replace("microphone unavailable",
+                                                                         "microphone 1 8 120 0")
+        inputs = dict(system=dict(gaps=0), microphone=dict(gaps=1))
+        verify_repeats(original, mic, "archived", inputs)
+        self.assertEqual(inputs["microphone"]["rejected_repeats"]["packets"], 1)
+        with self.assertRaises(ValueError):
+            verify_repeats(saved, mic.replace("archived", "copied"), "copied", inputs)
         for bad in (text.splitlines()[0], text.replace("120", "119"), text+"\n"+text,
                     text.replace("System audio", "Microphone"), text+"\n"+text.replace("archived", "copied")):
             with self.assertRaises(ValueError):
                 check(output=bad)
         for bad in (first.splitlines()[0], saved, first.replace(" 8 120 0", ""),
-                    first.replace("8 120", "0 0"), first.replace("120", "9600")):
+                    first.replace("8 120", "0 0"), first.replace("120", "88"), first.replace("120", "9600")):
             with self.assertRaises(ValueError):
                 check(trace=bad)
         with self.assertRaises(ValueError):
