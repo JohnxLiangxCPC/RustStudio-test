@@ -33,11 +33,14 @@ pub(crate) fn copy(app: &Desktop, live: bool) -> (String, String) {
             _ => None,
         })
         .unwrap();
-    for time in [0.1, 1.0] {
-        let frame = draw(time, vec![egui::Event::PointerMoved(pos)]);
+    let enter = draw(0.1, vec![egui::Event::PointerMoved(pos)]);
+    assert!(enter.platform_output.commands.is_empty());
+    // Hold the pointer still through the tooltip delay and sizing pass.
+    for time in [1.0, 1.05, 1.1, 2.0] {
+        let frame = draw(time, vec![]);
         assert!(frame.platform_output.commands.is_empty());
     }
-    let hover = draw(1.1, vec![]);
+    let hover = draw(2.1, vec![]);
     assert!(hover.platform_output.commands.is_empty());
     let text = hover
         .shapes
@@ -54,9 +57,9 @@ pub(crate) fn copy(app: &Desktop, live: bool) -> (String, String) {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    let press = draw(1.2, vec![click(true)]);
+    let press = draw(2.2, vec![click(true)]);
     assert!(press.platform_output.commands.is_empty());
-    let output = draw(1.3, vec![click(false)]).platform_output;
+    let output = draw(2.3, vec![click(false)]).platform_output;
     let [egui::OutputCommand::CopyText(report)] = output.commands.as_slice() else {
         panic!("expected exactly one preview report");
     };
@@ -79,7 +82,7 @@ fn preview_buttons_copy_only_the_selected_snapshot() {
     };
     app.recorder.preview_loss = snapshot;
     let (hover, report) = copy(&app, true);
-    assert!(hover.contains("System audio  ·  Longest gap"));
+    assert!(hover.contains("System audio  ·  Longest gap"), "{hover:?}");
     assert!(!hover.contains("Microphone  ·  Longest gap"));
     assert!(report.contains("Live snapshot"));
     assert!(report.contains("Frames [48000..48128)"));
