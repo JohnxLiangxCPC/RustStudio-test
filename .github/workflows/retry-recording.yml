@@ -1,32 +1,22 @@
-name: Verify first zero clock reports and Linux workspace
+name: Check first zero clock on archived and saved Lite clips
 on:
   push:
-    branches: [probe/workspace-1140-20270102]
+    branches: [probe/lite-clock-1141-20270102]
 permissions:
   contents: read
 env:
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check raw and accepted trace reconstruction
-        run: |
-          set -o pipefail
-          cd benches
-          python3 -B -m unittest test_recording_xrun_windows test_lite_pause_retry test_lite_steady test_compact_audio test_compact_source test_lite_gap_markers test_numbered_channels test_lite_compare test_numbered_coverage test_compact_xruns test_compact_gaps test_lite_steady_edges test_probe_relink.PlaybackHintTests test_repeat_clocks test_worker_trace_pair test_fixture_iterations test_full_hd_cycles test_full_hd_capture test_fixture_steps test_fixture_callback_report test_clock_rejections test_fixture_intact test_fixture_intact_report test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/read" | sed 's/^/::notice::/'
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
         timeout-minutes: 6
         shell: bash
@@ -39,15 +29,107 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Verify the saved report and interactive setting
+      - name: Check the return verifier
+        working-directory: benches
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- count_empty_zero_returns first_zero_return --test-threads=1
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- mix_warning:: silent_mix_warns record_requires_a_preview audio_report::tests::empty_zero_returns audio_report::tests::gap_runs_only_describe audio_report::steady:: --test-threads=1
-      - name: Verify default workspace
+          set -o pipefail
+          python3 -B -m unittest test_lite_pause_retry test_lite_gap_markers test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Add two controlled packet events in a temporary test build
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
+          python3 - <<'PY'
+          from pathlib import Path
+          def inject(file, marker, body):
+              path=Path(file)
+              s=path.read_text()
+              assert s.count(marker)==1
+              path.write_text(s.replace(marker,body+marker))
+          reasons=Path("backends/studio-platform/src/linux/audio/reasons.rs")
+          reasons.write_text(reasons.read_text().replace("pub(super) fn insert(&mut self, reason:", "pub fn insert(&mut self, reason:"))
+          p=Path("benches/pipewire_retry_recording.py")
+          p.write_text(p.read_text().replace("([a-zA-Z0-9/_.:-]+)", "([a-zA-Z0-9/_.:-]+(?:\\nMissing [a-zA-Z ]+)?)"))
+          inject("apps/studio-cli/src/audio_probe.rs","            // Only the first packet per input may start a new sequence.","""
+                      static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                      static ZERO: [[f32;2];9600]=[[0.0;2];9600];
+                      let mut packet=packet;
+                      if *ACTIVE.get_or_init(|| std::env::var_os("EMPTY_RETRY_CONTROL").is_some())
+                          && !self.levels.control.waiting() && packet.reasons.stream_paused() {
+                          use studio_platform::linux::audio::{GapReasons,EmptySpan};
+                          let n=packet.samples.len();
+                          packet.samples=&ZERO[..n];
+                          if !packet.reasons.has_empty_chunk() {
+                              packet.reasons.insert(GapReasons::EMPTY_SIZED);
+                              packet.empty_span=EmptySpan::Positioned{first:packet.first_sample-n as u64,frames:n as u64,chunks:1};
+                          }
+                      }
+          """)
+          PY
+      - name: Build Lite with release optimizations
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
+
+          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Verify stereo returns against PCM and MP4 boundaries
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm -i \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json,os
+          import traceback
+          from lite_pause_retry import run
+          errors=0
+          for case,order,control in (("mic","parallel",False),("system",None,False),("mic",None,True),("mic","parallel",True)):
+              try:
+                  if control: os.environ["EMPTY_RETRY_CONTROL"]="1"
+                  else: os.environ.pop("EMPTY_RETRY_CONTROL",None)
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=640 if order else None,cut_order=order,return_tones=bool(order))
+                  assert row["stage"]=="complete"
+                  result=dict(case=case,order=order,control=control)
+                  for key,target in (("archived","microphone"),("saved","system")):
+                      part=row[key]
+                      assert part["files"]==2
+                      if order: assert part["saved_return"]["inside"]==480
+                      result[key]={n:v["empty_returns"] for n,v in part["inputs"].items()}
+                      if control:
+                          test=result[key][target]
+                          if not test["packets"]: raise ValueError("no injected zero return on "+target)
+                          assert test["first_read"]["zero"]>0 and test["first_clock"]=="accepted"
+                  print("::notice::"+json.dumps(result,separators=(",",":")),flush=True)
+              except Exception as error:
+                  errors+=1
+                  print("::error::"+json.dumps(dict(failure=type(error).__name__,case=case,order=order,control=control,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" || failed=1
+          if test "$failed" -ne 0; then
+            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+            exit 1
+          fi

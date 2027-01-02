@@ -50,6 +50,11 @@ microphone raw gap stream pauses: 2 of 3 gaps"""
         def parse(text):
             return graph_markers(self.text+text, "microphone", 3)
         self.assertNotIn("first_empty_zero_read", parse(header))
+        clock = "\nmicrophone zero return clock: accepted"
+        self.assertEqual(parse(header+read+clock)["first_empty_zero_clock"], "accepted")
+        for bad in (header+clock, header+read+clock+clock, header+read+clock.replace("accepted", "pending")):
+            with self.assertRaises(ValueError):
+                parse(bad)
         self.assertEqual(parse(header+read)["first_empty_zero_read"],
                          dict(zero=80, signal=16, missing=8, unchecked=24))
         for bad in (read, header+read+read, header+read.replace("80", "81"), header+read.replace("80", "79"),

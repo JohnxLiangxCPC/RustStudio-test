@@ -43,6 +43,16 @@ system first zero return positions: before gain 80 zero, 16 with signal, 8 missi
 microphone gap markers: 0 of 0 forward gaps without a discontinuity flag
 microphone empty markers: 0 of 0 forward gaps with an EMPTY chunk"""
         self.assertEqual(check(trace=traced), (before, after))
+        for verdict in ("accepted", "rejected"):
+            raw = traced.replace("8 24", "8 24 "+verdict)+"\nsystem zero return clock: "+verdict
+            line = "\nLite archived First all-zero return clock  ·  System audio  ·  "+verdict
+            self.assertEqual(check(raw, text+line)[0]["first_clock"], verdict)
+            for invalid in (text, text+line+line, text+line.replace("archived", "copied"),
+                            text+line.replace("System audio", "Microphone"), text+line+" extra"):
+                with self.assertRaises(ValueError):
+                    check(raw, invalid)
+            with self.assertRaises(ValueError):
+                check(raw.rsplit("\n", 1)[0], text+line)
         for altered in (traced.replace("80 zero, 16", "81 zero, 15"),
                         traced.replace(" empty markers:", " removed:"),
                         traced.rsplit("\n", 1)[0]):

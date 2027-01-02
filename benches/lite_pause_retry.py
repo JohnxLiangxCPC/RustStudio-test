@@ -432,10 +432,14 @@ def verify_zero_returns(trace, output, action, inputs):
     prefix = "Lite return counts "
     counts = [line for line in trace.splitlines() if line.startswith(prefix)]
     marker = f"Lite {action} First all-zero return positions"
+    clock_marker = f"Lite {action} First all-zero return clock"
+    clocks = [line for line in output.splitlines() if line.startswith(clock_marker)]
+    expected_clocks = []
     rows = [line for line in output.splitlines() if line.startswith(marker)]
     expected = []
     for (name, label), line in zip(LABELS.items(), counts, strict=True):
-        match = re.fullmatch(prefix+name+r" (\d+) (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+) (\d+))?", line)
+        match = re.fullmatch(prefix+name+r" (\d+) (\d+) (\d+) (\d+)"
+                             r"(?: (\d+) (\d+) (\d+) (\d+)(?: (accepted|rejected))?)?", line)
         if not match:
             raise ValueError("missing input return snapshot")
         gaps, marked, packets, frames = map(int, match.groups()[:4])
@@ -450,23 +454,29 @@ def verify_zero_returns(trace, output, action, inputs):
             raise ValueError("wrong EMPTY summary on retry")
         report = dict(marked=marked, packets=packets, frames=frames)
         if packets:
-            zero, signal, missing, unchecked = map(int, match.groups()[4:])
+            zero, signal, missing, unchecked = map(int, match.groups()[4:8])
             length = zero+signal+missing+unchecked
             if (not 1 <= length <= 9600 or not packets-1 <= frames-length <= (packets-1)*9600
                     or "missing" in inputs[name] and missing > inputs[name]["missing"]):
                 raise ValueError("impossible first zero read on retry")
             report["first_read"] = dict(zero=zero, signal=signal, missing=missing, unchecked=unchecked)
+            if match[9]:
+                report["first_clock"] = match[9]
+                expected_clocks.append(f"{clock_marker}  ·  {label}  ·  {match[9]}")
             expected.append(f"{marker}  ·  {label}  ·  Before gain {zero} zero, {signal} with signal, "
                             f"{missing} missing, {unchecked} unchecked")
         if " gap trace:" in trace or " empty markers:" in trace:
             raw = graph_markers(trace, name, gaps)
             totals = dict(packets=packets, frames=frames) if marked else None
             if (raw.get("empty_marked") != marked or raw.get("empty_zero_returns") != totals
+                    or raw.get("first_empty_zero_clock") != report.get("first_clock")
                     or raw.get("first_empty_zero_read") != report.get("first_read")):
                 raise ValueError("worker and recorder disagree about EMPTY returns")
         inputs[name]["empty_returns"] = report
     if rows != expected:
         raise ValueError("wrong first zero read on retry")
+    if clocks != expected_clocks:
+        raise ValueError("wrong first zero clock on retry")
 
 
 def review(row, text, first, saved, inspect):

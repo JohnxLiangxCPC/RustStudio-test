@@ -752,6 +752,10 @@ pub(super) fn print_retry_returns(inputs: &[studio_recorder::InputDiagnostics; 2
             )
             .unwrap();
         }
+        if let Some(accepted) = graph.first_empty_zero_accepted {
+            let outcome = if accepted { "accepted" } else { "rejected" };
+            write!(line, " {outcome}").unwrap();
+        }
         println!("{line}");
     }
 }

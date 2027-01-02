@@ -631,6 +631,7 @@ impl PriorTake {
                 || row.starts_with("PipeWire dequeue  ·")
                 || (pause_retry
                     && (row.starts_with("First all-zero return positions  ·")
+                        || row.starts_with("First all-zero return clock  ·")
                         || row.starts_with("Pause-marked gaps  ·")
                         || row.starts_with("Pause and EMPTY  ·")
                         || row.starts_with("PipeWire stream pause  ·")

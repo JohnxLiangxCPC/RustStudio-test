@@ -62,6 +62,13 @@ def graph_markers(output, name, gaps):
         if not 1 <= length <= 9600 or not count-1 <= frames-length <= (count-1)*9600:
             raise ValueError(f"inconsistent {name} first zero return length")
         result["first_empty_zero_read"] = read
+    clocks = [line for line in output.splitlines() if line.startswith(f"{name} zero return clock")]
+    if clocks:
+        pattern = rf"{name} zero return clock: (accepted|rejected)"
+        match = re.fullmatch(pattern, clocks[0]) if len(clocks) == 1 else None
+        if not match or not reads:
+            raise ValueError(f"invalid {name} first zero return clock")
+        result["first_empty_zero_clock"] = match[1]
     if re.search(r"^(system|microphone) pause markers", output, re.M):
         rows = [line for line in output.splitlines() if line.startswith(f"{name} pause markers")]
         pattern = rf"{name} pause markers: (\d+) of {gaps} forward gaps with a stream pause"
