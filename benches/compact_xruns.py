@@ -856,7 +856,17 @@ def shared_losses(tracks, ranges):
     return rows
 
 
-def skip_distances(skips, ranges, bounds):
+def gap_counter(part, tracks, name):
+    """A missing mix position need not have a unique raw gap on this input."""
+    if name not in part:
+        return None
+    owners = part[name]["gaps"]
+    if len(owners) != 1:
+        return "multiple" if owners else "no_gap"
+    return tracks[name]["gaps"][owners[0]]["xrun_change"]
+
+
+def skip_distances(skips, ranges, bounds, *, tracks=None, evidence=None):
     """Partition worker losses by nearest skipped sample on the 48 kHz mix timeline."""
     from bisect import bisect_right
     from itertools import pairwise
@@ -890,6 +900,8 @@ def skip_distances(skips, ranges, bounds):
         direction = "tie" if after == before else "after" if after < before else "before"
         return direction + ("_128" if distance <= 128 else "_256")
 
+    if (tracks is None) != (evidence is None):
+        raise ValueError("need both capture tracks and a distance counter")
     cuts = sorted(cuts)
     counts = {}
     for part in ranges:
@@ -898,15 +910,20 @@ def skip_distances(skips, ranges, bounds):
         if start >= stop:
             continue
         channel = "shared" if all(k in part for k in INPUTS) else next(k for k in INPUTS if k in part)
+        if tracks is not None:
+            system, mic = (gap_counter(part, tracks, name) for name in INPUTS)
         i = bisect_right(cuts, start)
         edges = [start, *cuts[i:bisect_right(cuts, stop-1)], stop]
         for a, b in pairwise(edges):
-            row = counts.setdefault(classify(a), dict(system=0, microphone=0, shared=0))
+            label = classify(a)
+            if evidence is not None:
+                evidence[label, system, mic] += b-a
+            row = counts.setdefault(label, dict(system=0, microphone=0, shared=0))
             row[channel] += b-a
     return counts
 
 
-def skipped_positions(worker, ranges, origin, frames, *, points=None):
+def skipped_positions(worker, ranges, origin, frames, *, points=None, tracks=None):
     """Intersect every observed driver skip with the saved mix, independent of gap ownership."""
     from itertools import pairwise
     if origin is None:
@@ -959,8 +976,15 @@ def skipped_positions(worker, ranges, origin, frames, *, points=None):
     if points is not None:
         first, last = points
         bounds = ticks(first[1])-origin, ticks(last[0])-origin
-        result["distances"] = (None if result["outside"] or result["disconnected"]
-                               else skip_distances(skips, ranges, bounds))
+        evidence = Counter() if tracks is not None else None
+        if result["outside"] or result["disconnected"]:
+            result["distances"] = None
+        else:
+            result["distances"] = skip_distances(skips, ranges, bounds, tracks=tracks, evidence=evidence)
+            if evidence is not None:
+                result["xrun_distances"] = [
+                    dict(distance=label, system=s, microphone=m, frames=n)
+                    for (label, s, m), n in evidence.items()]
     return result
 
 
@@ -1017,4 +1041,5 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges, frames):
     for view in result.values():
         if sum(v["shared"] for phase in view["observed"]["loss"].values() for v in phase.values()) != total:
             raise ValueError("shared loss disagrees with input phases")
-    return result, shared, skipped_positions(clocks["system"], ranges, origin, frames, points=points)
+    return result, shared, skipped_positions(
+        clocks["system"], ranges, origin, frames, points=points, tracks=tracks)

@@ -455,6 +455,32 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         cycles[-1]["sequence"] += 1
         self.assertIsNone(read())
 
+    def test_distance_xruns_follow_each_owner_across_worker_cuts(self):
+        points = ((0, 10**6), (21*10**6, 22*10**6))
+        cycles = [dict(sequence=i, stamp=t*10**6, duration=48) for i, t in enumerate((9, 11, 12))]
+        tracks = dict(system=dict(gaps=[dict(xrun_change="flat"), dict(xrun_change="unknown")]),
+                      microphone=dict(gaps=[dict(xrun_change="rise"), dict(xrun_change="possible")]))
+        parts = [dict(start=0, frames=50, system=dict(gaps=[0])),
+                 dict(start=220, frames=566, system=dict(gaps=[0]), microphone=dict(gaps=[0])),
+                 dict(start=800, frames=5, microphone=dict(gaps=[1])),
+                 dict(start=810, frames=2, system=dict(gaps=[0, 1]), microphone=dict(gaps=[])),
+                 dict(start=820, frames=3, system=dict(gaps=[1])),
+                 dict(start=1006, frames=10, system=dict(gaps=[0]))]
+        def read(origin):
+            return compact.skipped_positions(cycles, parts, origin, 1056, points=points, tracks=tracks)
+        rows = read(0)["xrun_distances"]
+        self.assertEqual([(v["distance"], v["system"], v["microphone"], v["frames"]) for v in rows], [
+            ("far", "flat", None, 4), ("far", "flat", "rise", 6),
+            ("before_256", "flat", "rise", 128), ("before_128", "flat", "rise", 128),
+            ("inside", "flat", "rise", 48), ("after_128", "flat", "rise", 128),
+            ("after_256", "flat", "rise", 128),
+            ("far", None, "possible", 5), ("far", "multiple", "no_gap", 2),
+            ("far", "unknown", None, 3)])
+        self.assertIsNone(read(None))
+        self.assertNotIn("xrun_distances", read(500))
+        cycles[-1]["sequence"] += 1
+        self.assertNotIn("xrun_distances", read(0))
+
     def test_skip_totals_match_a_frame_by_frame_reference(self):
         from random import Random
         random = Random(20270102)
