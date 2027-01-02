@@ -146,6 +146,19 @@ class MinuteTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hd.trial(None, None, None, None, {}, **(settings | bad))
 
+    def test_locked_player_profile_requires_full_aac_review_and_steady_playback(self):
+        options = dict(recorder_lock=True, trace_cycles=True, decode_audio_gaps=True, player_frames=128)
+        with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+            with self.assertRaisesRegex(RuntimeError, "start trial"):
+                hd.trial(None, None, None, None, {}, **options)
+            for bad in (dict(trace_cycles=False), dict(decode_audio_gaps=False), dict(player_frames=None),
+                        dict(server_pause_ms=10), dict(aac_edits=True), dict(reference_pause=True),
+                        dict(player_first=True), dict(paired_workers=True), dict(packet_clocks_only=True)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    hd.trial(None, None, None, None, {}, **(options | bad))
+            with self.assertRaises(ValueError):
+                hd.trial(None, None, None, 128, {}, **options)
+
     def test_packet_clock_slice_is_fixed_from_startup_with_normal_encoder(self):
         settings = dict(packet_clocks_only=True, extra_encoder=True, encoder_nice=0, player_frames=128)
         with self.assertRaisesRegex(ValueError, "stable slice"):

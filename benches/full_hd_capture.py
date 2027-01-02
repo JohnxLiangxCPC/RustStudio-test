@@ -295,7 +295,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         no_profiler = True
     # The player is already active when the recorder starts. Locking keeps
     # that negotiated period, without a second player or an AAC layout change.
-    steady_player = (packet_clocks_only and player_frames in (128, 256, 512)
+    profile_lock = (recorder_lock and quantum is None and trace_cycles and decode_audio_gaps
+                    and temporary_player is None and server_pause_ms is None and player_pause_ms is None
+                    and not (aac_edits or reference_pause or trace_wakeups or paired_workers or trace_encoder
+                             or trace_driver_timers or gst_aac or numbered_returns or no_gap_trace))
+    steady_player = ((packet_clocks_only or profile_lock) and player_frames in (128, 256, 512)
                      and capture_slice is None and not (player_first or lock_period))
     if (no_gap_trace or packet_clocks_only) and (
             trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -472,6 +476,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         initial = None
         if player_first:
             extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
+        if player_first or profile_lock:
             time.sleep(0.5)
             begin = time.monotonic_ns()
             time.sleep(0.5)
@@ -632,6 +637,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             remaining = json.loads(run(audio, "pw-dump"))
             report["released_locks"] = verify_locks(remaining, False)
             playback_request(remaining, original, player_frames)
+            if profile_lock:
+                begin = time.monotonic_ns()
+                time.sleep(0.5)
+                release = (begin, time.monotonic_ns())
         elif lock_period or recorder_lock or player_first:
             if player_first and extra is not None:
                 leave(extra, player, nodes, audio)
@@ -946,8 +955,18 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 # Keep the profile failure and independent file checks even if the timer log is incomplete.
                 report["driver_timer_error"] = "invalid driver timer evidence"
+        if temporary_player is None and initial is not None:
+            from full_hd_lock import verify_playback
+            driver = graph["Dummy-Driver"][0]
+            report["stage"] = "player cadence"
+            report["initial"] = verify_playback(records, driver, *initial, player_frames)
+            report["release"] = verify_playback(records, driver, *release, player_frames)
+            report["stage"] = "profile"
         worker = observe(records, graph, *points, quantum)
         report["worker"] = worker
+        if temporary_player is None and initial is not None:
+            if worker["periods"] != [dict(frames=player_frames, cycles=worker["cycles"])]:
+                raise ValueError("locked period differs from the active player")
         if temporary_player is not None:
             from full_hd_lock import capture_periods, verify_playback
             from full_hd_player import analyze

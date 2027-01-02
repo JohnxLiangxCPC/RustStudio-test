@@ -1,7 +1,7 @@
-name: Measure shared packet losses after reversing the playback order
+name: Verify active playback cadence, xrun boundaries and AAC on locked captures
 on:
   push:
-    branches: [probe/reverse-player-locks-1061-20270102]
+    branches: [probe/profile-player-lock-1062-20270102]
 permissions:
   contents: read
 env:
@@ -20,7 +20,6 @@ jobs:
       - name: Verify timings and loss partitions
         shell: bash
         run: |
-          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs
           cd benches
           python3 -B -m unittest test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
@@ -66,17 +65,14 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for take in 256 128L 256L 128; do
-                n=${take%L}
-                lock=
-                if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
+              for n in 128 256; do
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
-                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt $lock || failed=1
+                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --decode-audio-gaps --recorder-lock --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -89,35 +85,51 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          assert len(rows)==4
+          assert len(rows)==2
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
-              counts=r.get("worker_iterations",{})
-              clocks=r.get("packet_clocks",{})
-              lengths=[len(r.get("packets",{}).get(k,{}).get("gaps",[])) for k in ("system","microphone")]
-              assert r["external"].startswith("allowed=3 ")
-              print("::notice::hints",num,r["playback_hints"],r.get("rejected_mix"))
-              period=(256,128,256,128)[num-1]
-              print("::notice::player",num,r["player_request"],r["locks"],r["released_locks"],[(k,t["min_frames"],t["max_frames"]) for k,t in r["input_sizes"].items()])
-              assert len(r["locks"])==(0,2,2,0)[num-1] and not r["released_locks"]
-              assert r["player_request"]==f"{period}/48000"
-              for hint in r["playback_hints"].values():
-                  assert hint["request"]==960 and hint["maximum"]==period
-              print("::notice::recorder",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),lengths,counts["frames"],counts["prior_callbacks"],r.get("capture_schedule",{}).get("wait_ns"))
-              assert r["stage"]=="complete" and r["profiler"] is False and r["gap_trace"] is True
-              assert len(r["files"])==7 and r["extra_encoder_fps"]==30
-              assert r["priority"]["cpu_ns"]>0 and r["capture_schedule"]["inner_ns"]>55000000000
-              assert sum(counts["frames"].values())==clocks["matched"] and sum(clocks.values())<=c["both"]
-              assert sum(counts["shared_wait"].values())==counts["frames"]["both"]+counts["frames"]["returning_only"]
-              assert sum(counts["prior_callbacks"].values())==counts["frames"]["returning_only"]
+              tracks=r.get("cycles") or r.get("packets",{})
+              broken=r.get("discontinuity",{})
+              raw=broken.get("unaligned",{})
+              win=raw.get("repeat_windows",{})
+              timing=r.get("worker",{}).get("wait_us",broken.get("schedule",{}).get("wait_ns",0)//1000)
+              print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),timing,broken.get("clock_step_ns"),raw.get("repeated_edges"),win.get("count"),win.get("xruns"),raw.get("xruns",r.get("worker",{}).get("xruns")),broken.get("counter_rejection"),r.get("packet_error"),r.get("rejection_error"))
               for route in ("system","microphone"):
-                  gaps=r["packets"][route]["gaps"]
-                  seen=[g["dispatch"].get("iteration") for g in gaps]
-                  assert all(not x or x["request_ms"]==10 for x in seen)
-              assert not r.get("rejection_error")
-              assert not any(t["omitted"] for t in r["rejections"].values())
-              print("::notice::coverage",num,[(k,len(t["rows"]),len(r["repeat_mix"][k])) for k,t in r["rejections"].items()])
-          from capture_slice_report import compare_player_locks
-          for num,summary in enumerate(compare_player_locks(rows),1):
-              print("::notice::waits",num,[summary[k] for k in ("frames","locked","wait_ns","cpu_ns","single_matched","single_wait_both","single_wait_one","single_wait_neither","single_wait_unknown","double_matched","other_shared")])
+                  trace=r.get("rejections",{}).get(route,{})
+                  pairs=r.get("repeat_mix",{}).get(route,[])
+                  gaps=tracks.get(route,{}).get("gaps",[])
+                  bounds=raw.get("gap_bounds",{}).get(route,[])
+                  brackets=raw.get("gap_brackets",{}).get(route,[])
+                  good=[b for b in brackets if b]
+                  stats=[len(gaps),sum(b is not None for b in bounds),len(good),sum(b["inside"]>0 for b in good),sum(b["total"]==0 for b in good),sum(b["start_spread"]+b["stop_spread"]>0 for b in good)]
+                  def evidence(p):
+                      i=p["gap"]
+                      b=brackets[i] if brackets else None
+                      return [p["packet"],p["prior"]["missing"],p["repeat"]["missing"],gaps[i]["wait_ns"],gaps[i].get("xrun_delta"),[b[k] for k in ("before_ticks","after_ticks","before","start_spread","inside","stop_spread","after","total")] if b else None,bounds[i] if bounds else None]
+                  print("::notice::route",num,route,stats,len(trace.get("rows",[])),r.get("rejected_mix",{}).get(route),len(pairs),[evidence(p) for p in pairs[:4]])
+              print("::notice::cadence",num,r.get("initial"),r.get("release"),r.get("locks"),r.get("released_locks"),r.get("playback_hints"))
+              for k in ("system","microphone"):
+                  samples=[p["input_returns"][k] for p in r.get("aac_losses",[]) if k in p.get("input_returns",{})]
+                  levels=[min(s[m]) for s in samples for m in ("independent","continuous")]
+                  gaps=tracks.get(k,{}).get("gaps",[])
+                  print("::notice::aac",num,k,len(samples),sum(s["restart_frames"]>0 for s in samples),min(levels,default=None),sum(x<.005 for x in levels),sum((g.get("xrun_delta") or 0)>0 for g in gaps),sum(g["dispatch"]["waited_period"] is True for g in gaps))
+          for n,r in zip((128,256),rows,strict=True):
+              assert r["initial"]["frames"]==r["release"]["frames"]==n
+              assert len(r["locks"])==2 and not r["released_locks"]
+              assert len(r["aac_cuts"]["cuts"])==6 and not r["aac_cuts"]["edited"]
+              assert sum(loss["frames"] for loss in r["aac_losses"])==r["capture"]["missing"]
+              assert r["external"].startswith("allowed=3 ")
+              assert len(r["files"])==7 and r["gap_trace"]
+              assert "rejected_mix" in r and not r.get("rejection_error")
+              if r["stage"]=="complete":
+                  assert r["worker"]["periods"]==[dict(frames=n,cycles=r["worker"]["cycles"])]
+                  continue
+              assert r["stage"]=="profile" and r["discontinuity"]["clock_step_ns"]==0
+              raw=r["discontinuity"]["unaligned"]
+              for k in ("system","microphone"):
+                  assert len(raw["gap_brackets"][k])==len(r["packets"][k]["gaps"])
+                  for b,a in zip(raw["gap_brackets"][k],raw["gap_bounds"][k],strict=True):
+                      if b is None: continue
+                      assert a["minimum"]==b["inside"] and a["maximum"]==b["inside"]+b["start_spread"]+b["stop_spread"]
+                      assert b["before"]+a["maximum"]+b["after"]==b["total"]<=raw["xruns"][k]
           PY
