@@ -38,7 +38,17 @@ def workload(fps):
         t["priority"] = dict(frames=count, encoder_nice=0, capture_nice=0, encoder_policy="other")
     for name in ("system", "microphone"):
         t["cycles"][name]["worker_xruns"] = 2
-        t["rejections"][name]["rows"] = []
+        t.setdefault("input_sizes", {})[name] = dict(packets=200, min_frames=128, max_frames=128,
+                                                      raw=25600, rejected_frames=0)
+        steps = t["fixture_steps"][name]
+        steps["packets"] = 200
+        decisions = []
+        for edge in steps["edges"]:
+            d = dict(packet=edge["packet"])
+            for role in ("prior", "returning", "following"):
+                d[role] = dict(accepted=True, late_frames=0, rejection="absent")
+            decisions.append(d)
+        t["rejections"][name].update(rows=[], omitted_frames=0, gap_packets=decisions)
     return t
 
 
@@ -54,6 +64,44 @@ class Comparison(unittest.TestCase):
         self.assertEqual([r["encoded"] for r in rows], [1710, 0, 1425])
         self.assertEqual(rows[0]["both_xrun"], 2)
         self.assertNotIn("rows", rows[0])
+
+    def test_recheck_nonzero_clock_rejection_and_following_role(self):
+        from fixture_cadence import compare
+
+        def check():
+            return compare([t, workload(30), workload(None)])[0]
+
+        t = workload(25)
+        trace = t["rejections"]["system"]
+        trace["rows"] = [dict(packet=22, frames=128, neighbors=[dict(gap=0, role="following")])]
+        t["input_sizes"]["system"]["rejected_frames"] = 128
+        with self.assertRaisesRegex(ValueError, "admission"):
+            check()
+        trace["gap_packets"][0]["following"].update(accepted=False, late_frames=None, rejection="matched")
+        self.assertEqual(check()["rejected_near_gaps"], [1, 0])
+        trace["rows"][0]["neighbors"].clear()
+        with self.assertRaisesRegex(ValueError, "neighbors"):
+            check()
+
+    def test_command_preserves_only_summary_and_rejects_partial_runs(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            paths = []
+            for fps in (30, 25, None):
+                paths.append(Path(root) / f"{fps}.json")
+                paths[-1].write_text(json.dumps(dict(workload(fps), private_marker="private")))
+            command = [sys.executable, "-B", Path(__file__).with_name("fixture_cadence.py"), *paths]
+            output = subprocess.check_output(command, text=True)
+            self.assertNotIn("private", output)
+            self.assertEqual([r["fps"] for r in json.loads(output)], [30, 25, None])
+            paths[1].write_text("{}")
+            invalid = subprocess.run(command, capture_output=True)
+            self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
 
     def test_do_not_pool_unmatched_settings_or_profiles(self):
         from fixture_cadence import compare

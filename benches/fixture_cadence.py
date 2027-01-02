@@ -96,6 +96,53 @@ def summarize(take):
     return report
 
 
+def verify_rejections(take, name):
+    """Check the saved decision on each side of a gap against the full rejection list."""
+    sizes = take["input_sizes"][name]
+    count = sizes["packets"]
+    trace = take["rejections"][name]
+    steps = take["fixture_steps"][name]
+    if (type(count) is not int or count <= 0 or count != steps["packets"]
+            or sizes["min_frames"] != PACKET or sizes["max_frames"] != PACKET
+            or sizes["raw"] != count*PACKET or trace["omitted"] or trace["omitted_frames"]):
+        raise ValueError("incomplete fixed packet inventory")
+    rejected = {}
+    last = -1
+    for row in trace["rows"]:
+        packet = row["packet"]
+        if type(packet) is not int or not last < packet < count or row["frames"] != PACKET:
+            raise ValueError("invalid rejection order or size")
+        rejected[packet] = []
+        last = packet
+    if len(rejected)*PACKET != sizes["rejected_frames"]:
+        raise ValueError("inconsistent rejected frame count")
+    edges = [e for e in steps["edges"] if "gap" in e]
+    previous = 0
+    for i, (edge, decisions) in enumerate(zip(edges, trace.get("gap_packets", []), strict=True)):
+        index = edge["packet"]
+        if (type(index) is not int or not previous < index < count or decisions["packet"] != index
+                or ("following" in decisions) != (index+1 < count)):
+            raise ValueError("inconsistent gap decisions")
+        previous = index
+        for role, packet in (("prior", index-1), ("returning", index), ("following", index+1)):
+            if packet == count:
+                continue
+            decision = decisions[role]
+            accepted = packet not in rejected
+            late = decision["late_frames"]
+            if (decision["accepted"] is not accepted
+                    or decision["rejection"] != ("absent" if accepted else "matched")
+                    or (accepted and (type(late) is not int or not 0 <= late <= PACKET))
+                    or (not accepted and late is not None)
+                    or role == "returning" and (accepted is not edge["accepted"] or late != edge["late_frames"])):
+                raise ValueError("gap admission disagrees with rejection trace")
+            if not accepted:
+                rejected[packet].append(dict(gap=i, role=role))
+    if any(row["neighbors"] != rejected[row["packet"]] for row in trace["rows"]):
+        raise ValueError("incorrect rejection neighbors")
+    return sum(bool(neighbors) for neighbors in rejected.values())
+
+
 def compare(takes):
     """Review a matched three-load run. Never join events across recordings."""
     from worker_trace_pair import NODES
@@ -140,6 +187,7 @@ def compare(takes):
         cpu = int(load[len(expected):])
         if bool(cpu) != bool(encoded):
             raise ValueError("no encoder progress")
+        associated = [verify_rejections(take, name) for name in TRACKS]
         result = summarize(take)
         rows = result.pop("rows")
         shared = 0
@@ -159,7 +207,7 @@ def compare(takes):
         results.append(dict(fps=fps, encoded=encoded, encoder_cpu_us=cpu, shared_frames=shared,
                             worker_xruns=worker["xruns"], exact_with_75_cycles=verified,
                             both_xrun=sum(all(x is not None and x > 0 for x in r["xruns"]) for r in rows),
-                            rejected=[len(take["rejections"][n]["rows"]) for n in TRACKS], **result))
+                            rejected_near_gaps=associated, rejected=[len(take["rejections"][n]["rows"]) for n in TRACKS], **result))
     if loads != {None, 25, 30}:
         raise ValueError("expected three encoder loads")
     return results
