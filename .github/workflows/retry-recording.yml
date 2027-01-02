@@ -1,7 +1,7 @@
-name: Recheck corrected drift against saved pulse pairs
+name: Check drift windows with the pulse age reader
 on:
   push:
-    branches: [probe/device-trends-968-20270102]
+    branches: [probe/retained-pairs-969-20270102]
 permissions:
   contents: read
 env:

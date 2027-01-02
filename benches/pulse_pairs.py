@@ -3,8 +3,7 @@ import math
 import re
 
 from mix_buckets import RATE, loss_buckets, loss_windows, per_second_rows, trace_rows
-from pulse_age import math
-import read_mix_ages
+from pulse_age import read_mix_ages
 
 
 MAX_TRACE_SECONDS = 28800
