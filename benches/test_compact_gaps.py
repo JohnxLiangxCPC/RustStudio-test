@@ -128,6 +128,53 @@ system repeat channels: packet 2, 30 left only, 33 right only, 35 both differ"""
         with self.assertRaises(ValueError):
             read(text+"\n"+text.splitlines()[-1])
 
+    def test_rejection_queue_steps_require_shared_samples_and_complete_history(self):
+        line = ("system rejection queues: packet 1, unavailable, 0/0/0/0, 1/2/128/4, "
+                "steps start/graph/stream unavailable 0/-1/unavailable")
+        second = ("system rejection queues: packet 2, 0/0/0/0, 1/2/128/4, 0/0/0/0, "
+                  "steps start/graph/stream 0/-1/unavailable -128/0/0")
+        rows = {1: (dict(start_step=0, cycle_step=-1),), 2: (dict(start_step=-128, cycle_step=0),)}
+
+        def read(text):
+            return compact.rejection_queues(text, "system", rows)
+
+        self.assertIsNone(read(""))
+        first, last = read(line+"\n"+second).values()
+        self.assertIsNone(first["prior"])
+        self.assertIsNone(first["current"]["stream"])
+        self.assertEqual(first["current"], last["prior"])
+        self.assertEqual(last["current"], dict(start=-128, graph=0, stream=0, queue_change=-132, residual=-260))
+        for bad in (second.replace("128/4", "128/3"), second.replace("0/-1/unavailable", "0/-1/0"),
+                    second.replace("-128", "-129"), second.replace("packet 2", "packet 1"),
+                    second.replace("0/0/0/0", f"{2**32}/0/0/0"), second.replace("-128/0/0", f"-128/0/{2**64}"),
+                    second.replace("-128/0/0", "unavailable"), ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(line+"\n"+bad)
+
+    def test_repeat_queues_verify_first_stream_step_and_detailed_driver(self):
+        text = """system rejection dispatch: packet 2, unavailable
+system rejection queues: packet 2, 0/0/0/0, 0/1/128/0, 0/0/0/0, steps start/graph/stream 256/256/128 0/0/0
+system gap native: 0 packet 1 driver 128, available 0 to 0,
+system gap queue: 0 prior 0/0/0/0, next 0/1/128/0, successor 0/0/0/0
+system post-gap packet: 0 packet 1 clock accepted, successor clock rejected, unavailable"""
+        inventory = ({2: (dict(start_step=0, cycle_step=0),)}, dict(omitted=0))
+
+        def read(value, detailed=1):
+            event = dict(gap=0, first_timing=dict(stream_step=0))
+            compact.rejection_dispatch(value, "system", inventory, [dict(packet_index=1, before=500, after=756)],
+                                       detailed, {2: event}, dict(min_frames=128, max_frames=128))
+            return event["clocks"]
+
+        result = read(text)
+        self.assertEqual(result["prior"]["residual"], 128)
+        self.assertEqual(result["current"]["residual"], -128)
+        self.assertEqual(result, read(text.split("system gap native")[0], 0))
+        for a, b in (("0/0/0\nsystem gap native", "0/0/128\nsystem gap native"),
+                     ("driver 128", "driver unknown"), ("next 0/1", "next 0/2"),
+                     ("256/256", "128/256"), ("256/256", "256/257")):
+            with self.subTest(a=a), self.assertRaises(ValueError):
+                read(text.replace(a, b))
+
     def test_transfer_pairs_keep_measured_zero_and_require_delivery_identity(self):
         sample = "dequeue 100 delivery 151 hold 5 producer 35 consumer 11 same dispatch false callback 37 wait 0"
         batch = ("dequeue 20 delivery 1 hold 3 producer 17 consumer 12 same dispatch true "

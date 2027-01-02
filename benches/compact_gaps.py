@@ -226,6 +226,73 @@ def rejection_transfers(text, name, rows):
     return result
 
 
+def rejection_queues(text, name, rows):
+    """Check every shared queue sample and signed step by packet number."""
+    lines = [s for s in text.splitlines() if s.startswith(name+" rejection queue")]
+    if not lines and " rejection queues:" not in text:
+        return None
+    known, steps, result = {}, {}, {}
+    for packet, line in zip(rows, lines, strict=True):
+        start = f"{name} rejection queues: packet {packet}, "
+        if not line.startswith(start):
+            raise ValueError("wrong rejection queue order")
+        samples, advances = line[len(start):].split(", steps start/graph/stream ")
+        queues = []
+        for index, sample in zip(range(packet-2, packet+1), samples.split(", "), strict=True):
+            if index < 0 and sample == "unavailable":
+                queues.append(None)
+                continue
+            if index < 0 or not re.fullmatch(r"\d{1,10}/\d{1,10}/\d{1,20}/\d{1,20}", sample):
+                raise ValueError("invalid rejection queue")
+            values = list(map(int, sample.split("/")))
+            if (max(values[:2]) >= 2**32 or max(values[2:]) >= 2**64
+                    or known.setdefault(index, values) != values):
+                raise ValueError("inconsistent rejection queue")
+            queues.append(values)
+        window = dict(queues=queues)
+        for i, (key, advance) in enumerate(zip(("prior", "current"), advances.split(" "), strict=True)):
+            index = packet-1+i
+            if index <= 0 and advance == "unavailable":
+                window[key] = None
+                continue
+            match = re.fullmatch(r"(-?\d{1,20})/(-?\d{1,20})/(\d{1,20}|unavailable)", advance)
+            if index <= 0 or not match:
+                raise ValueError("invalid rejection clock step")
+            raw, graph = int(match[1]), int(match[2])
+            stream = None if match[3] == "unavailable" else int(match[3])
+            if (max(abs(raw), abs(graph), stream or 0) >= 2**64
+                    or steps.setdefault(index, advance) != advance):
+                raise ValueError("inconsistent rejection clock step")
+            if index in rows:
+                row = rows[index][0]
+                if (raw, graph) != (row["start_step"], row["cycle_step"]):
+                    raise ValueError("rejection clocks disagree")
+            # Same sign as gap_adjustments.delay. A synthetic shift of the
+            # packet start also changes this residual, even at constant delay.
+            change = sum(queues[i+1][2:])-sum(queues[i][2:])
+            window[key] = dict(start=raw, graph=graph, stream=stream,
+                               queue_change=change, residual=raw-graph+change)
+        result[packet] = window
+    return result
+
+
+def check_repeat_queues(window, event, edge, detailed, native, queues, size):
+    prior, current = window["prior"], window["current"]
+    index = event["gap"]
+    if (not prior or not current or prior["start"] != 2*size or current["start"]
+            or prior["graph"] != edge["after"]-edge["before"]
+            or "first_timing" in event and current["stream"] != event["first_timing"]["stream_step"]):
+        raise ValueError("repeat clock steps disagree")
+    if index < detailed:
+        blocks = ["/".join(map(str, q)) for q in window["queues"]]
+        driver = "unknown" if prior["stream"] is None else str(prior["stream"])
+        if (len(native) != detailed or len(queues) != detailed
+                or not native[index].startswith(f"{index} packet {edge['packet_index']} driver {driver}, ")
+                or queues[index] != f"{index} prior {blocks[0]}, next {blocks[1]}, successor {blocks[2]}"):
+            raise ValueError("repeat differs from detailed queue or driver")
+    event["clocks"] = window
+
+
 def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
     """Join scheduler deltas by rejection number, including repeats after the gap trace fills."""
     rows, info = inventory
@@ -234,6 +301,10 @@ def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
     if len(lines) != len(rows):
         raise ValueError("incomplete rejection dispatch inventory")
     transfers = rejection_transfers(text, name, rows)
+    clocks = rejection_queues(text, name, rows)
+    if clocks:
+        native = re.findall(rf"^{name} gap native: (.*)$", text, re.M)
+        queues = re.findall(rf"^{name} gap queue: (.*)$", text, re.M)
     totals = dict(reached=0, below=0, unavailable=0, variable=0, omitted=info["omitted"])
     post = [s for s in text.splitlines() if s.startswith(name+" post-gap packet: ")]
     for packet, line in zip(rows, lines, strict=True):
@@ -266,6 +337,8 @@ def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
         index = event["gap"]
         if edges[index]["packet_index"]+1 != packet:
             raise ValueError("rejection dispatch follows another return")
+        if clocks:
+            check_repeat_queues(clocks[packet], event, edges[index], detailed, native, queues, sizes["min_frames"])
         if index < detailed:
             marker = (f"{name} post-gap packet: {index} packet {packet-1} clock accepted, "
                       "successor clock rejected, ")

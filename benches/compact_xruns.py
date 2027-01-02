@@ -234,6 +234,8 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
                               rejection_tick=rejection_tick(match, by_frame.get(event["cycle"])),
                               dispatch=event["dispatch"], channels=event["channels"],
                               alignment=event["alignment"], prior_missing=event["prior"], repeated_missing=event["repeated"]))
+            if "clocks" in event:
+                pairs[-1]["clocks"] = event["clocks"]
             if "transfers" in event:
                 check_return_transfer(edge, event["transfers"]["prior"])
                 pairs[-1]["transfers"] = event["transfers"]
