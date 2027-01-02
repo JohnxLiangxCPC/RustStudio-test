@@ -78,6 +78,53 @@ def route_window(route, match):
             for key, values in route.items()}
 
 
+def schedule_repeats(cycles, by_frame, edges, counts, owned, shared):
+    """Census of equal driver timestamps, independent of packet or mixer loss."""
+    from bisect import bisect_left, bisect_right
+
+    starts, frames = [], []
+    for i in range(1, len(cycles)):
+        if cycles[i-1]["stamp"] == cycles[i]["stamp"]:
+            if not starts or cycles[starts[-1]]["stamp"] != cycles[i]["stamp"]:
+                starts.append(i-1)
+                frames.append(ticks(cycles[i]["stamp"]))
+    if not starts:
+        return []
+
+    # Multiple observations can round to the same tick. Use an exact stamp
+    # for grouping but the packet clock's 48 kHz resolution for matching.
+    links = [[] for _ in starts]
+    for gap, edge in enumerate(edges):
+        low, high = sorted((edge["before"], edge["after"]))
+        for k in range(bisect_left(frames, low), bisect_right(frames, high)):
+            links[k].append(gap)
+
+    rows = []
+    for start, tick, gaps in zip(starts, frames, links, strict=True):
+        end = start+1
+        while end+1 < len(cycles) and cycles[end+1]["stamp"] == cycles[start]["stamp"]:
+            end += 1
+        flanked = (start > 0 and end+1 < len(cycles)
+                   and cycles[end+1]["sequence"]-cycles[start-1]["sequence"] == end-start+2)
+        row = dict(start=start, observations=end-start+1, flanked=flanked,
+                   xruns=counts[end]-counts[start], relation="multiple" if gaps else "none")
+        if len(gaps) == 1:
+            gap, = gaps
+            edge = edges[gap]
+            row["gap"] = gap
+            if tick in (edge["before"], edge["after"]):
+                row["relation"] = "endpoint"
+            else:
+                span = endpoint_span(cycles, by_frame, edge)
+                if span and span[0] == span[1] and span[2] == span[3]:
+                    row.update(relation="inside", wait=WAITS[edge["wait_class"]],
+                               loss="shared" if shared[gap] else "input" if owned[gap] else "none")
+                else:
+                    row["relation"] = "unresolved"
+        rows.append(row)
+    return rows
+
+
 def compare(name, node, cycles, edges, packets, ranges, events=None, zero_returns=None, route=None):
     by_frame = defaultdict(list)
     for i, cycle in enumerate(cycles):
@@ -157,7 +204,8 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
     if zeros is not None and len(zeros) != len(zero_returns):
         raise ValueError("unmatched zero returns")
     return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs,
-                zero_windows=zeros)
+                zero_windows=zeros,
+                schedule_repeats=schedule_repeats(cycles, by_frame, edges, counts, owned, shared))
 
 
 def clock_history(records, lower, upper, graph, profile):

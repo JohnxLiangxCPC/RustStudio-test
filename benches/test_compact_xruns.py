@@ -443,6 +443,40 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "inconsistent repeated driver"):
             compact.shared_losses(tracks, ranges)
 
+    def test_schedule_repeats_include_groups_without_gaps_and_without_owned_loss(self):
+        from collections import Counter, defaultdict
+        cycles = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=0))
+                  for i, t in enumerate([0, 1, 2, 2, 2, 3, 4, 5, 5, 6, 7, 7, 8, 9, 9])]
+        # A different nanosecond value in the same tick is not another exact repeat.
+        cycles[6]["stamp"] = cycles[5]["stamp"]+1
+        by_frame = defaultdict(list)
+        for i, c in enumerate(cycles):
+            by_frame[compact.ticks(c["stamp"])].append(i)
+
+        def census(*edges):
+            counts = [int(i >= 4) for i in range(len(cycles))]
+            return compact.schedule_repeats(cycles, by_frame, edges, counts, Counter({0: 144}), Counter({0: 8}))
+
+        def gap(a, b):
+            return dict(before=a*144, after=b*144, wait_class="S")
+
+        first, second, third, last = census(gap(1, 6), gap(6, 8))
+        self.assertEqual([r["observations"] for r in (first, second, third, last)], [3, 2, 2, 2])
+        self.assertEqual(first, dict(start=2, observations=3, flanked=True, xruns=1, relation="inside",
+                                     gap=0, wait="below", loss="shared"))
+        self.assertEqual(second["gap"], 0)
+        self.assertEqual(third["loss"], "none")
+        self.assertEqual(last["relation"], "none")
+        self.assertFalse(last["flanked"])
+        self.assertEqual(census(gap(1, 2))[0]["relation"], "endpoint")
+        self.assertEqual(census(gap(1, 3))[0]["relation"], "unresolved")
+        self.assertEqual(census(gap(1, 6), gap(2, 6))[1]["relation"], "multiple")
+        for cycle in cycles[3:]:
+            cycle["sequence"] += 1
+        broken = census(gap(1, 6))[0]
+        self.assertFalse(broken["flanked"])
+        self.assertEqual(broken["relation"], "unresolved")
+
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
                    for i, (t, c) in enumerate(zip([0, 1, 1, 2, 3, 4, 5], [0, 0, 1, 1, 1, 2, 2]))]
