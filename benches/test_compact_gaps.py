@@ -137,6 +137,8 @@ system repeat channels: packet 2, 30 left only, 33 right only, 35 both differ"""
         self.assertTrue(pair[3]["prior"]["same_dispatch"])
         self.assertIsNone(pair[2]["current"]["callback_to_dequeue_ns"])
         self.assertIsNone(pair[3]["current"])
+        self.assertEqual(pair[2]["steps"], dict(callback_ns=None, dequeue_ns=20, dispatch_ns=0, delivery_ns=1))
+        self.assertIsNone(pair[3]["steps"])
         for old, new in (("packet 2", "packet 1"), ("delivery 1 hold", "delivery 2 hold"),
                          ("true", "false"), ("callback unavailable", "callback 0"),
                          ("wait unavailable", "wait 0"), ("producer 35", "producer 34"),
@@ -147,6 +149,23 @@ system repeat channels: packet 2, 30 left only, 33 right only, 35 both differ"""
             read(text.splitlines()[0])
         with self.assertRaises(ValueError):
             read(text.replace("3, prior "+batch, "3, prior unavailable"))
+
+    def test_callback_spacing_requires_both_packet_measurements(self):
+        row = ("system rejection transfers ns: packet 2, prior dequeue 100 delivery 151 hold 5 producer 35 "
+               "consumer 11 same dispatch false callback 37 wait 0, current dequeue 80 delivery 71 "
+               "hold 3 producer 17 consumer 22 same dispatch false callback 15 wait 0")
+
+        def read(text):
+            return compact.rejection_transfers(text, "system", {2: ()})[2]["steps"]
+
+        self.assertEqual(read(row), dict(callback_ns=102, dequeue_ns=80, dispatch_ns=60, delivery_ns=71))
+        self.assertEqual(read(row.replace("callback 15", "callback 0"))["callback_ns"], 117)
+        for n in (37, 15):
+            steps = read(row.replace(f"callback {n}", "callback unavailable"))
+            self.assertIsNone(steps["callback_ns"])
+            self.assertEqual(steps["dispatch_ns"], 60)
+        with self.assertRaises(ValueError):
+            read(row.replace("callback 15", "callback 41"))
 
     def test_rejection_dispatch_independently_matches_post_gap_measurement(self):
         text = """system rejection dispatch: packet 2, elapsed 70 ns, CPU 0 ns, runnable wait 0 ns, timeslices 0

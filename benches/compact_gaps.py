@@ -196,6 +196,7 @@ def rejection_transfers(text, name, rows):
         before, after = map(transfer_sample, line[len(start):].split(", current "))
         if (before and packet < 2) or (after and not packet):
             raise ValueError("transfer before the first packet")
+        steps = None
         if before and after:
             # From dequeue to worker dispatch and then on to the mixer.
             delta = (after["dequeue_ns"] + after["hold_ns"] + after["producer_ns"]
@@ -206,9 +207,15 @@ def rejection_transfers(text, name, rows):
             if (after["callback_to_dequeue_ns"] is not None
                     and after["callback_to_dequeue_ns"] > after["dequeue_ns"]-before["hold_ns"]-before["producer_ns"]):
                 raise ValueError("callback precedes prior dispatch")
+            # The final poll can have no callback for this input. Never
+            # substitute a dequeue time or a callback on the other input.
+            a, b = before["callback_to_dequeue_ns"], after["callback_to_dequeue_ns"]
+            callback = None if a is None or b is None else after["dequeue_ns"] + a - b
+            steps = dict(callback_ns=callback, dequeue_ns=after["dequeue_ns"],
+                         dispatch_ns=delta, delivery_ns=after["delivery_ns"])
         if packet-1 in result and before != result[packet-1]["current"]:
             raise ValueError("adjacent rejections disagree on the shared packet")
-        result[packet] = dict(prior=before, current=after)
+        result[packet] = dict(prior=before, current=after, steps=steps)
     return result
 
 
