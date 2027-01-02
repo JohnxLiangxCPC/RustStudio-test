@@ -1,7 +1,7 @@
-name: Check locked builds and both audio worker scheduling paths
+name: Verify locked Linux workspace with an Ubuntu package mirror fallback
 on:
   push:
-    branches: [probe/verify-scheduling-1253-20270102]
+    branches: [probe/check-linux-1254-20270102]
 permissions:
   contents: read
 env:
@@ -40,17 +40,16 @@ jobs:
           echo "::notice::$(rustup show active-toolchain)"
           cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
-        timeout-minutes: 6
         shell: bash
+        timeout-minutes: 10
         run: |
-          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
-            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          packages=(dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev)
+          if ! sudo timeout 70 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12 -o APT::Update::Error-Mode=any update -qq || ! sudo timeout 100 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y --no-install-recommends "${packages[@]}"; then
+            printf '%s\n' 'deb https://archive.ubuntu.com/ubuntu noble main universe' 'deb https://archive.ubuntu.com/ubuntu noble-updates main universe' 'deb https://security.ubuntu.com/ubuntu noble-security main universe' > "$RUNNER_TEMP/noble.list"
+            sudo timeout 120 apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/noble.list" -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::ForceIPv4=true update -qq
+            sources=(-o Dir::Etc::sourcelist="$RUNNER_TEMP/noble.list" -o Dir::Etc::sourceparts=-)
           fi
-          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
-          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
-            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
-            exit 1
-          }
+          sudo timeout 300 apt-get "${sources[@]}" -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
       - name: Verify rejection transfers and saved history
         run: |
           python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- graph::rejections:: rejected_repeat_after_gap --test-threads=1
