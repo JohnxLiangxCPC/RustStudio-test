@@ -164,7 +164,8 @@ def poll_observations(text, name, elapsed, omitted, *, timings=None):
     for i, (span, line) in enumerate(zip(elapsed, lines, strict=True)):
         poll = native_poll_timing(line, name, i, span)
         polls.append(poll)
-        rows.append(dict(dispatch=dict(earlier=earlier_polls(poll) if poll else None)))
+        rows.append(dict(dispatch=dict(intervening=poll["intervening_polls"] if poll else None,
+                                       earlier=earlier_polls(poll) if poll else None)))
     attach_ready(text, name, rows)
     others = [(r["dispatch"]["earlier"] or {}).get("other", {}) for r in rows]
     groups = None
@@ -550,6 +551,9 @@ def raw_wait_coverage(text, name, gaps, omitted):
         result["late"] = late_coverage(text, name, late, total, retained)
     if events or f"{name} ready pairs:" in text:
         polls, ready, groups = poll_observations(text, name, elapsed, omitted, timings=timings)
+        order = [r["before_callback"] for r in ready if r and "before_callback" in r]
+        if order:
+            result["ready_order"] = dict(before=sum(order), after=len(order)-sum(order))
         if groups is not None:
             result["ready_pairs"] = groups
         if events:

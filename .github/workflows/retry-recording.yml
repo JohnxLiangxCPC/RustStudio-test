@@ -1,7 +1,7 @@
-name: Compare waits before accepted and rejected packets under ordinary encoder load
+name: Validate callback and ready poll order on loaded audio inputs
 on:
   push:
-    branches: [probe/natural-dispatch-1075-20270102]
+    branches: [probe/ready-order-1076-20270102]
 permissions:
   contents: read
 env:
@@ -67,7 +67,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for take in 128 128L; do
+              for take in 128L 128 128L; do
                 n=${take%L}
                 lock=
                 if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
@@ -77,7 +77,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(ModuleNotFoundError|ImportError|TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -93,7 +93,7 @@ jobs:
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
-          assert len(rows)==2
+          assert len(rows)==3
           for num,r in enumerate(rows,1):
               print("::notice::summary",num,json.dumps(r.get("compact_gaps"),separators=(",",":")))
               print("::notice::xrun",num,json.dumps(r.get("compact_xruns"),separators=(",",":")))

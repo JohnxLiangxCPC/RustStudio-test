@@ -213,6 +213,29 @@ class WindowReports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 classify(bad)
 
+    def test_ready_order_receives_validated_intervening_count(self):
+        text = ("system gap poll: 0 2 intervening, before final poll 400 ns, until dequeue 100 ns, "
+                "intervening time 400 ns, intervening work 1 callbacks 0 timeouts 9 ns CPU "
+                "(callback polls 2 ns, timeout polls 0 ns), elapsed callback polls 100 ns (before first 50 ns), "
+                "timeout polls 0 ns, interrupted 0, intervening SPA before/wait 2/30 0/0 2/200 ns\n"
+                "system gap ready: 0 1 polls without audio callback, max result 2, "
+                "elapsed 300 ns, CPU 7 ns, wait 200 ns\n"
+                "system gap ready order: 0 before callback")
+
+        def read(value):
+            polls, ready, _ = windows.poll_observations(value, "system", [500], 0)
+            self.assertEqual(windows.earlier_event(polls[0], 128, ready[0]), ("multiple", None))
+            return ready[0]
+
+        self.assertIs(read(text)["before_callback"], True)
+        self.assertIs(read(text.replace("before callback", "after callback"))["before_callback"], False)
+        self.assertNotIn("before_callback", read(text.split("\nsystem gap ready order")[0]))
+        extra = text.replace("2 intervening", "3 intervening").replace("0 timeouts", "1 timeouts")
+        with self.assertRaisesRegex(ValueError, "ready order"):
+            read(extra)
+        with self.assertRaisesRegex(ValueError, "ready order"):
+            read(text.replace("order: 0", "order: 1"))
+
     def test_earlier_event_requires_exactly_one_poll_and_an_explicit_route(self):
         for n, kind in ((0, "none"), (1, "unknown"), (2, "multiple")):
             self.assertEqual(windows.earlier_event(dict(intervening_polls=n), 128), (kind, None))

@@ -56,6 +56,8 @@ def read_track(text, name, sizes):
     stats = dict(detailed=len(prefix), compact=omitted)
     if coverage:
         stats["waits"] = check_tail(tail["rows"], coverage["omitted"])
+        if "ready_order" in coverage:
+            stats["detailed_ready_order"] = coverage["ready_order"]
     return rows, stats
 
 
