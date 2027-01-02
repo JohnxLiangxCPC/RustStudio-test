@@ -249,8 +249,10 @@ class MinuteTests(unittest.TestCase):
         output = "".join(f"{name} input: 5 packets, forward gaps 1,\n"
                          f"{name} missing frames: expired 0, holes 128, underrun 0\n"
                          for name in sizes)
-        hint = ("System audio: longest packet was 512 frames with a 960-frame request. "
-                "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.\n")
+        hint = ("System audio: longest packet was 512 frames with a 960-frame request "
+                "(10.67 ms vs 20.00 ms requested). Keep your source playing. "
+                "Pause other low-latency playback or increase the player's buffer if available. "
+                "A larger buffer may add delay.\n")
         result = hd.recording_hints(output, hint, sizes)
         self.assertEqual(result["system"], dict(request=960, maximum=512, shown=True))
         self.assertEqual(result["microphone"], dict(request=960, maximum=1024, shown=False))

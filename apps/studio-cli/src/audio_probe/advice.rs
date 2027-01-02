@@ -306,8 +306,11 @@ pub(super) fn playback_hints(
         if buffered_jump(input, gap) && input.longest < request as u64 {
             writeln!(
                 out,
-                "{name}: longest packet was {} frames with a {}-frame request. Other PipeWire clients can affect packet size. Compare with low-latency playback paused.",
-                input.longest, request as u32
+                "{name}: longest packet was {} frames with a {}-frame request ({:.2} ms vs {:.2} ms requested). Keep your source playing. Pause other low-latency playback or increase the player's buffer if available. A larger buffer may add delay.",
+                input.longest,
+                request as u32,
+                input.longest as f64 * 1000.0 / f64::from(studio_media::SAMPLE_RATE),
+                f64::from(request as u32) * 1000.0 / f64::from(studio_media::SAMPLE_RATE)
             )?;
         }
     }
@@ -617,7 +620,9 @@ mod tests {
             for (line, name) in text.lines().zip(expected) {
                 assert!(line.starts_with(&format!("{name}: longest packet was 128 frames")));
                 assert!(line.contains("960-frame request"));
-                assert!(line.ends_with("low-latency playback paused."));
+                assert!(line.contains("2.67 ms vs 20.00 ms requested"));
+                assert!(line.contains("Keep your source playing. Pause other low-latency playback"));
+                assert!(line.ends_with("A larger buffer may add delay."));
             }
         }
     }
@@ -633,12 +638,14 @@ mod tests {
         };
         let tracks = [input(128, 128), input(512, HOLE)];
         let text = report(Frames960, &tracks, [clean, hole]);
-        let message = "Microphone: longest packet was 512 frames with a 960-frame request.";
+        let message = "Microphone: longest packet was 512 frames with a 960-frame request (10.67 ms vs 20.00 ms requested).";
         assert!(text.contains(message));
         assert_eq!(text.matches("low-latency playback").count(), 1);
         assert!(!text.contains("System audio: longest packet"));
         let text = report(Frames2048, &tracks, [hole; 2]);
         assert_eq!(text.matches("with a 2048-frame request").count(), 2);
+        assert_eq!(text.matches("42.67 ms requested").count(), 2);
+        assert!(text.contains("increase the player's buffer"));
         assert!(!text.contains("Try a"));
     }
 

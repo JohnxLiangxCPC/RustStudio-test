@@ -16,13 +16,16 @@ def edge(index, dequeue, delivery, frames=480):
 class PlaybackHintTests(unittest.TestCase):
     def test_request_does_not_follow_the_next_offer_or_the_other_input(self):
         from probe_relink import playback_hint
-        message = ("Microphone: longest packet was 512 frames with a 960-frame request. "
-                   "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.")
+        message = ("Microphone: longest packet was 512 frames with a 960-frame request "
+                   "(10.67 ms vs 20.00 ms requested). Keep your source playing. "
+                   "Pause other low-latency playback or increase the player's buffer if available. "
+                   "A larger buffer may add delay.")
         affected = dict(holes=128, jumps=1)
         sizes = ("128", "512")
         self.assertEqual(playback_hint("", message, "Microphone", 960, sizes, affected),
                          dict(request=960, maximum=512, shown=True))
         for bad in ("", message+"\n"+message, message.replace("960", "1024"),
+                    message.replace("10.67", "20.00"), message.replace("other ", ""),
                     message.replace("512", "128"), message.replace("Microphone", "System audio")):
             with self.assertRaises(ValueError):
                 playback_hint("", bad, "Microphone", 960, sizes, affected)

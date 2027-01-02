@@ -453,8 +453,10 @@ def playback_hint(output, diagnostics, label, request, sizes, track):
     expected = bool(track["holes"] and track["jumps"] and 0 < low <= high < request)
     prefix = f"{label}: longest packet"
     messages = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
-    message = (f"{label}: longest packet was {high} frames with a {request}-frame request. "
-               "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.")
+    message = (f"{label}: longest packet was {high} frames with a {request}-frame request "
+               f"({high/48:.2f} ms vs {request/48:.2f} ms requested). Keep your source playing. "
+               "Pause other low-latency playback or increase the player's buffer if available. "
+               "A larger buffer may add delay.")
     if prefix in output or messages != ([message] if expected else []):
         raise ValueError("unexpected playback hint")
     return dict(request=request, maximum=high, shown=expected)
