@@ -1,7 +1,7 @@
-name: Verify same clock explanations on recorded audio
+name: Verify per-channel comparisons on rejected repeats
 on:
   push:
-    branches: [probe/same-clock-hint-1077-20270102]
+    branches: [probe/repeat-channels-1078-20270102]
 permissions:
   contents: read
 env:
@@ -37,7 +37,7 @@ jobs:
           }
       - name: Check rejected packets after the detailed trace fills
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib --all-features -- audio_probe::graph::rejections:: --test-threads=1
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --all-features -- audio_probe::repeat_window:: --test-threads=1
       - name: Verify both stereo orders across mixer deadlines
         shell: bash
         run: |
@@ -59,7 +59,7 @@ jobs:
       - name: Check the finalized report formatting
         if: always()
         run: |
-          rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/graph/rejections.rs | tee "$RUNNER_TEMP/fmt" || {
+          rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/repeat_window.rs | tee "$RUNNER_TEMP/fmt" || {
             head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           }
