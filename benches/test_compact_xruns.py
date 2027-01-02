@@ -182,6 +182,36 @@ class CompactXruns(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unordered"):
             read()
 
+    def test_full_capture_bounds_include_outer_cycles_but_never_extrapolate(self):
+        node, peer = compact.NODES
+        history = [dict(sequence=i, stamp=t*3000000, duration=144, driver_xruns=i,
+                        inputs={node: int(i >= 3), peer: int(i >= 4)})
+                   for i, t in enumerate([0, 1, 1, 2, 3, 3, 4, 5, 6, 7])]
+        edges = [dict(before=a*144, after=b*144) for a, b in [(1, 3), (2, 4), (4, 5), (5, 6), (6, 7)]]
+        def read():
+            rows = [dict(gap=i, scope="outside") for i in range(len(edges))]
+            compact.loss_phases("system", node, history, history[6:8], edges, [], windows=rows)
+            self.assertTrue(all(r["scope"] == "outside" for r in rows))
+            return [r["capture_bounds"] for r in rows]
+        head, across, worker, tail, unknown = read()
+        self.assertEqual(head, dict(phase="before", repeated=True, capture=[1, 1], peer=[1, 1], driver=[2, 4]))
+        self.assertEqual(across["phase"], "before")
+        self.assertEqual(worker["phase"], "worker")
+        self.assertEqual(tail["phase"], "after")
+        self.assertIsNone(unknown)
+        edges[1]["after"] = 5*144
+        self.assertEqual(read()[1]["phase"], "crossing")
+        del history[2]["inputs"][peer]
+        del history[3]["driver_xruns"]
+        self.assertEqual(read()[0], dict(phase="before", repeated=True, capture=[1, 1], peer=None, driver=None))
+        history[4]["driver_xruns"] = 0
+        with self.assertRaisesRegex(ValueError, "counter reset"):
+            read()
+        history[4]["driver_xruns"] = 4
+        for sample in history[5:]:
+            sample["sequence"] += 1
+        self.assertIsNone(read()[0])
+
     def test_counter_bounds_require_both_flanks_and_include_every_boundary_choice(self):
         history = [dict(sequence=i, stamp=t*3_000_000, duration=144)
                    for i, t in enumerate((0, 1, 1, 2, 3, 3, 4))]

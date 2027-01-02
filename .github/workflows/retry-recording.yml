@@ -1,7 +1,7 @@
-name: Check microphone and driver counter deltas at stereo zero and rejected returns
+name: Check full capture xrun bounds and the worker interval on two loaded recordings
 on:
   push:
-    branches: [probe/return-route-1132-20270102]
+    branches: [probe/return-bounds-1133-20270102]
 permissions:
   contents: read
 env:
@@ -132,7 +132,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=3
+              slots=4
               for take in 128 128L; do
                 n=${take%L}
                 lock=
@@ -164,6 +164,22 @@ jobs:
               print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
           assert len(rows)==2
           for num,r in enumerate(rows,1):
+              for name,view in r["compact_xruns"].items():
+                  for key in ("zero_windows","repeat_windows"):
+                      by_phase={}
+                      for item in view[key] or []:
+                          b=item["capture_bounds"]
+                          group="unknown" if b is None else json.dumps(list(b.values()),separators=(",",":"))
+                          by_phase[group]=by_phase.get(group,0)+1
+                          if b:
+                              for col in ("capture","peer","driver"):
+                                  if b[col] is not None: assert 0<=b[col][0]<=b[col][1]
+                              if item["scope"]=="matched" and not b["repeated"]:
+                                  assert b["capture"]==[item["during"]]*2
+                                  for col in ("peer","driver"):
+                                      value=item["route"][col]["during"]
+                                      assert b[col]==(None if value is None else [value]*2)
+                      print("::notice::bounds",num,name,key,json.dumps(by_phase,separators=(",",":")))
               obs={"source":r.get("compact_source")}
 
               assert r["stage"] in ("compact coverage","compact source") and len(r["files"])==7 and r["profiler"]
@@ -252,6 +268,6 @@ jobs:
                   assert all(e["source"]=="unknown" or e["following"]=="verified" for e in zeros)
                   assert 0<obs["source"]["runs"]<=512
                   assert sum(obs["source"]["unverified"].values())==obs["source"]["packets"]-obs["source"]["verified"]
-              print("::notice::profile",num,json.dumps(obs,separators=(",",":")))
+
           assert all(r["stage"]=="compact coverage" for r in rows)
           PY

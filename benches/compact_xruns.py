@@ -161,21 +161,30 @@ def observed_clocks(records, graph):
             for name, node in zip(INPUTS, NODES, strict=True)}
 
 
-def endpoint_change(history, counts, by_frame, edge):
-    """Bound the gap itself, excluding the follow-up cycle used by scope()."""
+def endpoint_span(history, by_frame, edge):
+    """Return the outer and inner endpoint pairs only with complete flanking samples."""
     left, right = by_frame.get(edge["before"]), by_frame.get(edge["after"])
     if not left or not right or left[-1] >= right[0]:
-        return "unknown", "unbounded"
+        return None
     a, b = left[0], right[-1]
     # Missing observations at either end might round to a boundary tick.
     # Require consecutive samples strictly beyond both endpoints as well.
     if (not a or b+1 == len(history)
             or history[b+1]["sequence"]-history[a-1]["sequence"] != b-a+2):
+        return None
+    return a, left[-1], right[0], b
+
+
+def endpoint_change(history, counts, by_frame, edge):
+    """Bound the gap itself, excluding the follow-up cycle used by scope()."""
+    span = endpoint_span(history, by_frame, edge)
+    if span is None:
         return "unknown", "unbounded"
-    low = counts[right[0]]-counts[left[-1]]
+    a, start, stop, b = span
+    low = counts[stop]-counts[start]
     high = counts[b]-counts[a]
     state = "rise" if low else "possible" if high else "flat"
-    if len(left) > 1 or len(right) > 1:
+    if a != start or stop != b:
         return state, "repeated_endpoint"
     # Classify timestamp spacing between the endpoints. The first
     # irregular step can also occur only after the return.
@@ -203,7 +212,35 @@ def irregular_progress(history, by_frame, edge):
     return "shorter" if net < 0 else "longer"
 
 
-def loss_phases(name, node, history, worker, edges, ranges):
+def capture_bounds(history, by_frame, edge, start, end, node, peer):
+    """Keep full capture evidence separate from the narrower worker interval."""
+    span = endpoint_span(history, by_frame, edge)
+    if span is None:
+        return None
+    a, left, right, b = span
+    if b <= start:
+        phase = "before"
+    elif a >= end:
+        phase = "after"
+    elif start <= a and b <= end:
+        phase = "worker"
+    else:
+        phase = "crossing"
+
+    def bounds(key):
+        values = [c["inputs"].get(key) if key else c.get("driver_xruns") for c in history[a:b+1]]
+        known = [v for v in values if v is not None]
+        if any(y < x for x, y in zip(known, known[1:])):
+            raise ValueError("counter reset in capture interval")
+        if None in values:
+            return None
+        return [values[right-a]-values[left-a], values[-1]-values[0]]
+
+    return dict(phase=phase, repeated=a != left or right != b,
+                capture=bounds(node), peer=bounds(peer), driver=bounds(None))
+
+
+def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
     """Separate observed counter deltas from their possible overlap with mixed loss."""
     by_frame = defaultdict(list)
     counts = []
@@ -216,6 +253,11 @@ def loss_phases(name, node, history, worker, edges, ranges):
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
     end = start+len(worker)-1
+    if windows:
+        peer, = (other for other in NODES if other != node)
+        for row in windows:
+            edge = edges[row["gap"]]
+            row["capture_bounds"] = capture_bounds(history, by_frame, edge, start, end, node, peer)
     deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
                   after=counts[-1]-counts[end])
     buckets = {}
@@ -308,7 +350,8 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
         losses = summary[name]["mix"]
         if attributed != sum(losses[k] for k in ("detailed", *WAITS.values())):
             raise ValueError("inconsistent ownership in compact profiler windows")
-        phases = loss_phases(name, node, outer[name], clocks[name], edges, ranges)
+        windows = (view["zero_windows"] or []) + (pairs or [])
+        phases = loss_phases(name, node, outer[name], clocks[name], edges, ranges, windows=windows)
         if (phases["deltas"]["worker"] != info["xruns"]
                 or sum(v["missing"] for phase in phases["loss"].values() for v in phase.values()) != sum(losses.values())):
             raise ValueError("inconsistent full capture accounting")
