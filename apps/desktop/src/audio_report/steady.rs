@@ -1,6 +1,33 @@
 //! A steady-period request can preserve an already short shared period.
 use super::{short_packets, unmatched_waiting_frames};
 
+/// Only describe affected inputs. A later return to a short size does
+/// not establish that it was in use when the mix lost samples.
+pub(crate) fn preview_history(
+    lengths: [Option<studio_recorder::InputPacketLength>; 2],
+    missing: [u64; 2],
+    through: u64,
+) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let Some(size) = lengths[i].filter(|v| v.latest > 0) else {
+            continue;
+        };
+        if !(1..=through).contains(&missing[i]) {
+            continue;
+        }
+        let status = if size.fixed {
+            "Fixed packet size so far"
+        } else {
+            "Packet size changed, latest"
+        };
+        writeln!(text, "{name}  ·  {status} {} frames", size.latest).unwrap();
+    }
+    text.pop();
+    text
+}
+
 pub(crate) fn preview_tip(
     ui: &mut crate::Ui,
     action: Option<crate::RecordingAction>,
@@ -98,6 +125,22 @@ mod tests {
             ..Default::default()
         });
         input
+    }
+
+    #[test]
+    fn preview_history_distinguishes_a_return_to_the_same_length() {
+        let size = |latest, fixed| Some(studio_recorder::InputPacketLength { latest, fixed });
+        let lengths = [size(128, false), size(128, true)];
+        let system = "System audio  ·  Packet size changed, latest 128 frames";
+        let mic = "Microphone  ·  Fixed packet size so far 128 frames";
+        assert_eq!(preview_history(lengths, [1, 0], 480), system);
+        assert_eq!(preview_history(lengths, [481, 1], 480), mic);
+        assert_eq!(
+            preview_history(lengths, [1, 480], 480),
+            format!("{system}\n{mic}")
+        );
+        assert!(preview_history(lengths, [1, 1], 0).is_empty());
+        assert!(preview_history([None, size(0, true)], [1, 1], 480).is_empty());
     }
 
     #[test]

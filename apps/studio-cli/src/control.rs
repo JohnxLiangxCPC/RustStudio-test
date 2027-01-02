@@ -282,6 +282,14 @@ impl PreviewImage {
 #[derive(Clone, Default)]
 pub struct Control(Arc<Shared>);
 
+/// Last positive packet length and whether it held throughout this input timeline.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputPacketLength {
+    pub latest: u64,
+    pub fixed: bool,
+}
+
 /// Linux input policy shared by all attempts of one recording.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 #[derive(Clone, Default)]
@@ -1592,25 +1600,34 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     const VARIABLE_PACKET: u64 = 1 << 63;
 
+    /// Read size and change flag together for each input. The inputs
+    /// themselves are sampled independently. A zero size is unavailable.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn input_packet_lengths(&self) -> [Option<InputPacketLength>; 2] {
+        self.0.packet_frames.each_ref().map(|slot| {
+            let value = slot.load(Ordering::Relaxed);
+            let latest = value & !Self::VARIABLE_PACKET;
+            (latest != 0).then_some(InputPacketLength {
+                latest,
+                fixed: value & Self::VARIABLE_PACKET == 0,
+            })
+        })
+    }
+
     /// Most recent raw PipeWire packet size in 48 kHz stereo frames per
     /// input (system, microphone). Independent observations, not latency
     /// estimates or proof that the mixer used these samples.
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn latest_input_packet_frames(&self) -> [Option<u64>; 2] {
-        self.0.packet_frames.each_ref().map(|length| {
-            let frames = length.load(Ordering::Relaxed) & !Self::VARIABLE_PACKET;
-            (frames != 0).then_some(frames)
-        })
+        self.input_packet_lengths().map(|item| item.map(|v| v.latest))
     }
 
     /// Raw packet size if every observed delivery on this input has had
     /// that size since the last timeline reset. Each input is independent.
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn fixed_input_packet_frames(&self) -> [Option<u64>; 2] {
-        self.0.packet_frames.each_ref().map(|length| {
-            let value = length.load(Ordering::Relaxed);
-            (1..Self::VARIABLE_PACKET).contains(&value).then_some(value)
-        })
+        self.input_packet_lengths()
+            .map(|item| item.filter(|v| v.fixed).map(|v| v.latest))
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -2948,12 +2965,20 @@ fn fixed_packet_lengths_exclude_changes_back_to_the_original_size() {
     worker.input_packet_frames(0, 128);
     assert_eq!(view.latest_input_packet_frames(), [Some(128), Some(256)]);
     assert_eq!(view.fixed_input_packet_frames(), [None, Some(256)]);
+    let length = |latest, fixed| Some(InputPacketLength { latest, fixed });
+    assert_eq!(
+        view.input_packet_lengths(),
+        [length(128, false), length(256, true)]
+    );
     worker.input_packet_frames(1, 0);
+    assert_eq!(view.input_packet_lengths(), [length(128, false), None]);
     worker.input_packet_frames(1, 256);
     assert_eq!(view.fixed_input_packet_frames(), [None, None]);
     worker.reset_audio();
     worker.input_packet_frames(0, 128);
     assert_eq!(view.fixed_input_packet_frames(), [Some(128), None]);
+    assert_eq!(view.input_packet_lengths(), [length(128, true), None]);
+    assert_eq!(view.next_attempt().input_packet_lengths(), [None, None]);
     assert_eq!(view.next_attempt().fixed_input_packet_frames(), [None, None]);
 }
 

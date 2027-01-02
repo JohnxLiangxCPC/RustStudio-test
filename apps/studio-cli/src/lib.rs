@@ -80,7 +80,7 @@ pub use audio_probe::run_traced as probe_audio_traced;
 pub use audio_probe::trace_pulses as trace_audio_pulses;
 pub use control::GapPackets;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-pub use control::LinuxAudio;
+pub use control::{InputPacketLength, LinuxAudio};
 pub use control::{
     Control, DequeueTiming, DropoutWindow, EncoderBacklog, GraphGaps, InputActivity,
     InputDiagnostics, InputGapPublication, InputPacketSizes, InputTiming, PictureUse, PreviewImage, PreviewPause,
