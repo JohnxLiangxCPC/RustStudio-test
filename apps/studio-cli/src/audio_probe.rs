@@ -1085,20 +1085,18 @@ impl EndpointStats {
                     if rejected_repeat {
                         // Reuse the existing trace comparison. The corrected
                         // timeline may have advanced past the packet already.
-                        let equal = counts.equal - before.equal;
-                        let different = (counts.left_differs - before.left_differs)
-                            + (counts.right_differs - before.right_differs)
-                            + (counts.both_differ - before.both_differ);
-                        let positions = self.dispatch.repeat_positions.get_or_insert_default();
-                        positions[0] += equal;
-                        positions[1] += different;
-                        positions[2] += length - equal - different;
-                        self.dispatch.repeat_windows.observe(
+                        let changes = self.dispatch.repeat_windows.record(
                             buffer,
+                            self.stamps.packets - 1,
                             first,
                             length,
-                            equal + different,
+                            before,
+                            *counts,
                         );
+                        let positions = self.dispatch.repeat_positions.get_or_insert_default();
+                        for (total, delta) in positions.iter_mut().zip(changes) {
+                            *total += delta;
+                        }
                     }
                 }
             }
@@ -1666,6 +1664,7 @@ impl Inputs {
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
             stats.dispatch.rejected.get_or_insert_default();
+            stats.dispatch.repeat_windows.enable_trace();
             if tone_tail {
                 stats.dispatch.graph.enable_tone_tail();
             }

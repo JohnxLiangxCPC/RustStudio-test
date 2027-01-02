@@ -420,6 +420,12 @@ impl ClockedInput {
         self.phase.as_ref().map(|phase| phase.next)
     }
 
+    /// Exclusive end of positions already passed by the mixer, including
+    /// uncovered frames and any skipped prefix. Ring expiry is independent.
+    pub fn consumed_until(&self) -> u64 {
+        self.timeline.consumed()
+    }
+
     /// Inspect the first unread mixer block after a read. Any partial block
     /// carried into the next picture already belongs to the mixer.
     pub fn unread_coverage(&self) -> Option<super::BlockCoverage> {
