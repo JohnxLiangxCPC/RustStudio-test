@@ -90,18 +90,26 @@ fn verify(path: &Path, index: usize, late: bool, cadence: bool) {
 #[test]
 #[ignore = "requires Windows Media Foundation and FFmpeg"]
 fn windows_idle_loopback_mp4() {
-    for late in [false, true] {
-        trial(late, false);
+    for playback in [Playback::Idle, Playback::Late, Playback::AfterEnd] {
+        trial(playback, false);
     }
 }
 
 #[test]
 #[ignore = "requires Windows Media Foundation and FFmpeg"]
 fn windows_idle_cadence_mp4() {
-    trial(true, true);
+    trial(Playback::Late, true);
 }
 
-fn trial(late: bool, cadence: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Playback {
+    Idle,
+    Late,
+    AfterEnd,
+}
+
+fn trial(playback: Playback, cadence: bool) {
+    let late = playback == Playback::Late;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("recording");
     let profile = crate::RecordingProfile::Hd30;
@@ -111,8 +119,12 @@ fn trial(late: bool, cadence: bool) {
     let count = crate::record_with_progress(&path, seconds, &control, |session| {
         run(session, 240, None, |queue| {
             let origin = 96_000;
-            let playback = if late { 625..725 } else { 0..0 };
-            let mut mix = crate::audio_probe::idle_loopback_source(&control, origin, playback);
+            let blocks = match playback {
+                Playback::Idle => 0..0,
+                Playback::Late => 625..725,
+                Playback::AfterEnd => 800..801,
+            };
+            let mut mix = crate::audio_probe::idle_loopback_source(&control, origin, blocks);
             let mut clock = crate::playout::Audio::new(origin);
             let mut usage = crate::control::PictureTracker::new(&control);
             for index in 0..240 {
@@ -127,6 +139,11 @@ fn trial(late: bool, cadence: bool) {
                 })?;
                 control.submitted(index + 1);
                 usage.observe(u64::from(source));
+            }
+            if playback == Playback::AfterEnd {
+                // Read one more mixer block without submitting it to the encoder.
+                let next = mix(origin + 8 * 48_000)?;
+                assert!(next.iter().any(|frame| frame[0].abs() > 0.1));
             }
             Ok(())
         })
@@ -149,8 +166,18 @@ fn trial(late: bool, cadence: bool) {
     }
     let missing = if late { 7 * 48_000 } else { 8 * 48_000 };
     assert_eq!(control.missing_audio_frames(), [missing, 0]);
-    assert_eq!(control.system_audio_seen(), late);
-    if late {
+    assert_eq!(control.system_audio_seen(), playback != Playback::Idle);
+    if playback == Playback::AfterEnd {
+        assert_eq!(control.published_mix_range(), Some(0..384_000));
+        let notice = control.playback_notice().unwrap();
+        assert!(notice.contains("outside the saved portion"));
+        assert!(!notice.contains("nothing is playing"));
+        // A single received sample inside the saved interval vetoes this notice.
+        control.set_mix_preroll(1);
+        assert_eq!(control.playback_notice(), None);
+        control.set_mix_preroll(0);
+        assert_eq!(control.playback_notice(), Some(notice));
+    } else if late {
         assert_eq!(control.playback_notice(), None);
     } else {
         let notice = control.playback_notice().unwrap();

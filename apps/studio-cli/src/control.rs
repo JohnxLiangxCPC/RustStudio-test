@@ -1421,8 +1421,28 @@ impl Control {
     #[cfg(windows)]
     pub fn playback_notice(&self) -> Option<&'static str> {
         let saved = self.published_mix_range()?;
-        if saved.is_empty() || self.system_audio_seen() || self.missing_audio_frames()[0] < saved.end
-        {
+        let missing = self.missing_audio_frames()[0];
+        if saved.is_empty() {
+            return None;
+        }
+        if self.system_audio_seen() {
+            // Lookahead can contain the first playback samples after the
+            // video ends. Total losses alone cannot locate that boundary.
+            let gap = self.longest_audio_gaps()[0].clone()?;
+            let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+            if gap.start > saved.start
+                || gap.end < saved.end
+                || gap.end > mixed
+                || gap.end - gap.start > missing
+                || missing >= mixed
+            {
+                return None;
+            }
+            return Some(
+                "No system audio reached the saved video. Playback samples arrived outside the saved portion. If you expected sound, check the default Windows playback device.",
+            );
+        }
+        if missing < saved.end {
             return None;
         }
         Some(
