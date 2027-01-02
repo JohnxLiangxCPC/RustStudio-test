@@ -69,14 +69,7 @@ fn configure() -> io::Result<()> {
 }
 
 pub(super) fn apply() -> io::Result<()> {
-    configure().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "Cannot set audio worker slice ({error}). Turn off Short audio time slice in Lite or retry without --short-audio-slice."
-            ),
-        )
-    })
+    configure().map_err(|error| super::AudioFailure::ShortSlice(error).into())
 }
 
 #[cfg(test)]
@@ -125,6 +118,10 @@ mod tests {
         assert!(before.sched_nice > 0);
         let error = apply().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(matches!(
+            super::super::AudioFailure::from_error(&error),
+            Some(super::super::AudioFailure::ShortSlice(_))
+        ));
         assert!(error.to_string().contains("retry without --short-audio-slice"));
         let after = current().unwrap();
         assert_eq!(after.sched_runtime, before.sched_runtime);

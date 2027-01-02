@@ -1158,6 +1158,8 @@ fn report_interruption(control: &Control) {
 fn audio_restart_advice(error: &io::Error) -> Option<&'static str> {
     use studio_platform::linux::audio::AudioFailure;
     match AudioFailure::from_error(error)? {
+        // The error already names the option. Devices and permissions may be fine.
+        AudioFailure::ShortSlice(_) => None,
         AudioFailure::FixedMicrophone => Some(
             "Restore microphone access and check the default input. Run record-linux again with a new directory and select a screen or window. A new command does not retain the previous microphone pin.",
         ),
@@ -1179,6 +1181,10 @@ fn audio_restart_advice(error: &io::Error) -> Option<&'static str> {
 #[test]
 fn manual_restart_advice_requires_a_typed_audio_failure() {
     use studio_platform::linux::audio::{AudioFailure, Endpoint};
+    let error: io::Error = AudioFailure::ShortSlice(io::ErrorKind::Unsupported.into()).into();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("retry without --short-audio-slice"));
+    assert_eq!(audio_restart_advice(&error), None);
     for failure in [
         AudioFailure::AccessDenied(io::ErrorKind::PermissionDenied.into()),
         AudioFailure::Service,

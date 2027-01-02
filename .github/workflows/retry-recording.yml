@@ -1,7 +1,7 @@
-name: Exercise the short slice hint in both directions on real Lite saves
+name: Check typed scheduling errors and thread-local scheduling on Linux
 on:
   push:
-    branches: [probe/lite-regression-1246-20270102]
+    branches: [probe/rejected-slice-1247-20270102]
 permissions:
   contents: read
 env:
@@ -12,11 +12,15 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
         timeout-minutes: 6
         shell: bash
@@ -29,89 +33,11 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Check packet and lock reports
-        shell: bash
-        working-directory: benches
+      - name: Verify Linux worker scheduling and rejection
         run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Build Lite with release optimizations
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- fixed_packet_lengths_exclude
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
-
-          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare decoded Lite saves with the measured packet periods
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_compare import run
-          import os
-          errors=0
-          for n,late in ((128,False),(128,True),(512,True),(512,False)):
-              try:
-                  row=run(Path("/lite"),Path("/portal"),n,short_second=True,pause_short=late)
-                  result=[]
-                  for t in row["takes"]:
-                      d=t["decoded"]
-                      assert t["packets"]==[str(n)]*2
-                      assert d["segments"]==2
-                      result.append([d["pictures"],t["holes"],t["rejected_repeats"],t["recording_worker"]])
-                  print("::notice::check",n,late,row["slice_tip"],[e[:3] for e in result],row["slices"],flush=True)
-                  assert len(result)==2 and any(result[int(late)][1]) and row["slice_tip"]==late
-                  assert (sum(result[0][1][:2])-result[0][1][2])*result[1][0]!=(sum(result[1][1][:2])-result[1][1][2])*result[0][0]
-
-              except Exception as exc:
-                  errors+=1
-                  print("::error::pair",n,type(exc).__name__,str(exc)[:140],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
-            exit 1
-          fi
-
-      - name: Review edited test blocks
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import subprocess as sp,difflib,pathlib
-          for name in ("apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","backends/studio-platform/examples/test_portal.rs"):
-              before=pathlib.Path(name).read_text().splitlines()
-              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
-              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
-                  if tag=="equal":continue
-                  if any(x in "\n".join(before[max(0,i-3):j+3]) for x in ("short_slice_tip","Lite slice tip","shows_tip","Saved buffer gaps rose","first repeat dispatch", "Lite saved first dispatch", "RepeatDispatch", "first_intervals", "return to first rejected repeat", "Lite saved interval", "check_repeat_interval", "copy_failure_audio", "dequeue.is_some_and", "counts[", "interrupted audio clipboard", "let attempts", "COMPARE_CANCEL","cancelled_retry","retry_after_disconnect","preview.completed_segments", "archived", "Some(studio_recorder::Outcome::Cancelled)", "expected input loss")):
-                      print("::notice::",name,i,repr(before[i:j]),repr(after[k:l]))
-          PY
+          rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/{failure,slice}.rs
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- audio::slice:: audio::failure::
+          nice -n 5 python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- decline_nonzero_nice_without_adjusting_the_worker --ignored
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --bin studio-cli -- manual_restart_advice_requires_a_typed_audio_failure
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- recovery::

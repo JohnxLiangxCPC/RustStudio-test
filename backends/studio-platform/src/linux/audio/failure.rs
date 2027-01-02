@@ -6,6 +6,7 @@ use std::{cell::Cell, error::Error, fmt, io};
 pub enum AudioFailure {
     Connect(pipewire::Error),
     AccessDenied(io::Error),
+    ShortSlice(io::Error),
     Service,
     Stream(Endpoint),
     FixedMicrophone,
@@ -18,6 +19,7 @@ impl From<AudioFailure> for io::Error {
     fn from(failure: AudioFailure) -> Self {
         let kind = match failure {
             AudioFailure::AccessDenied(_) => io::ErrorKind::PermissionDenied,
+            AudioFailure::ShortSlice(ref error) => error.kind(),
             AudioFailure::Service => io::ErrorKind::BrokenPipe,
             _ => io::ErrorKind::Other,
         };
@@ -89,6 +91,9 @@ impl AudioFailure {
             Self::AccessDenied(_) => {
                 "Check audio capture permissions for this app before retrying."
             }
+            Self::ShortSlice(_) => {
+                "Turn off Short audio time slice in Lite or retry without --short-audio-slice."
+            }
             Self::Connect(_) | Self::Service => {
                 "Check that PipeWire is running and the app has access."
             }
@@ -130,6 +135,7 @@ impl fmt::Display for AudioFailure {
         match self {
             Self::Connect(error) => write!(f, "Could not connect to PipeWire audio ({error}). ")?,
             Self::AccessDenied(_) => f.write_str("PipeWire audio access denied. ")?,
+            Self::ShortSlice(error) => write!(f, "Cannot set audio worker slice ({error}). ")?,
             Self::Service => f.write_str("PipeWire audio connection failed. ")?,
             Self::Stream(endpoint) => {
                 write!(f, "{endpoint:?}: PipeWire audio stream disconnected. ")?
@@ -149,7 +155,7 @@ impl Error for AudioFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Connect(error) => Some(error),
-            Self::AccessDenied(error) => Some(error),
+            Self::AccessDenied(error) | Self::ShortSlice(error) => Some(error),
             _ => None,
         }
     }
