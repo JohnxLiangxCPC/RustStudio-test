@@ -400,3 +400,72 @@ def scheduler_delta(line, name, prior_producer, next_return, next_dispatch):
             or next_dispatch == prior_producer or max(elapsed, runtime, wait, timeslices) >= 2**64):
         raise ValueError(f"inconsistent {name} dispatch timing")
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, runnable_wait_ns=wait, timeslices=timeslices)
+
+
+def gap_successors(output, name, report, trace, buffers):
+    """Check one signed edge immediately after each retained forward gap."""
+    if not re.search(r"^(system|microphone) gap successor", output, re.M):
+        return
+    lines = [line for line in output.splitlines() if line.startswith(f"{name} gap successor")]
+    if len(lines) != 1 + len(trace) or lines[0] != f"{name} gap successors: {len(trace)} intervals":
+        raise ValueError(f"incomplete {name} gap successors")
+    sizes = report.get("packet_sizes", dict(minimum=1, maximum=9600))
+    for i, line in enumerate(lines[1:]):
+        native = buffers[i]["native"]
+        prefix = f"{name} gap successor: {i} "
+        if native["packet"] + 1 == report["input_packets"]:
+            if line != prefix + "unavailable":
+                raise ValueError(f"unexpected {name} successor after final packet")
+            native["successor"] = None
+            continue
+        row = re.fullmatch(re.escape(prefix) + r"after ([0-9]{1,20}) frames offset (-?[0-9]{1,20}), "
+                           r"cycle (-?[0-9]{1,20}), driver (unknown|[0-9]{1,20})", line)
+        if not row:
+            raise ValueError(f"invalid {name} gap successor")
+        frames, offset, cycle = map(int, row.group(1, 2, 3))
+        driver = None if row[4] == "unknown" else int(row[4])
+        if (not sizes["minimum"] <= frames <= sizes["maximum"] or abs(offset + frames) >= 2**64
+                or not 0 <= trace[i][1] + cycle < 2**64
+                or (driver is not None and driver >= 2**64)):
+            raise ValueError(f"invalid {name} successor range")
+        following = buffers[i+1] if i+1 < len(trace) else None
+        if following and following["native"]["packet"] == native["packet"] + 1:
+            other = following["native"]
+            expected = following["previous_frames"], trace[i+1][2], other["cycle_step"], other["driver_step"]
+            if trace[i][1] != trace[i+1][0] or (frames, offset, cycle, driver) != expected:
+                raise ValueError(f"conflicting consecutive {name} gaps")
+        elif offset > 96 and (following or report["timestamp_gaps"] == len(trace)):
+            raise ValueError(f"unreported {name} successor gap")
+        native["successor"] = dict(frames=frames, timestamp_offset=offset, cycle_step=cycle,
+                                   driver_step=driver, net_timestamp_offset=trace[i][2] + offset)
+
+
+def post_gap_packets(output, name, buffers):
+    """The scheduler pair starts at the first delivery after the missing PCM."""
+    if not re.search(r"^(system|microphone) post-gap ", output, re.M):
+        return
+    lines = [line for line in output.splitlines() if line.startswith(f"{name} post-gap ")]
+    if len(lines) != 1 + len(buffers) or lines[0] != f"{name} post-gap packets: {len(buffers)} intervals":
+        raise ValueError("incomplete post-gap packet trace")
+    decisions = {}
+    extended = any(", successor clock " in line for line in lines)
+    for i, (line, buffer) in enumerate(zip(lines[1:], buffers, strict=True)):
+        native = buffer["native"]
+        prefix = f"{name} post-gap packet: {i} packet {native['packet']} clock "
+        row = re.fullmatch(re.escape(prefix) + r"(accepted|rejected|unknown), (.*)", line)
+        if not row or "successor" not in native:
+            raise ValueError("invalid post-gap packet")
+        packet, detail = native["packet"], row[2]
+        post = native["post_gap"] = dict(clock=row[1])
+        if extended:
+            edge = re.fullmatch(r"successor clock (accepted|rejected|unknown|unavailable), (.*)", detail)
+            if not edge or (edge[1] == "unavailable") != (native["successor"] is None):
+                raise ValueError("invalid successor clock")
+            if decisions.get(packet, row[1]) != row[1]:
+                raise ValueError("conflicting successor clock")
+            decisions[packet + 1] = post["successor_clock"] = edge[1]
+            detail = edge[2]
+        measured = dispatch_scheduler(detail, name)
+        if measured is not None and not native["successor"]:
+            raise ValueError("post-gap scheduler without successor")
+        post["scheduler"] = measured

@@ -154,7 +154,18 @@ struct Predecessor {
     wait_ns: Option<u64>,
 }
 
+struct Successor {
+    accepted: Option<bool>,
+    dispatch: Option<DeliveryTiming>,
+    frames: u64,
+    offset: i128,
+    cycle_step: i128,
+    driver: Option<u64>,
+}
+
 struct Interval {
+    accepted: Option<bool>,
+    successor: Option<Successor>,
     next_depth: Option<Native>,
     predecessor: Option<Predecessor>,
     recovery: Option<RecoveryRead>,
@@ -390,6 +401,22 @@ fn write_wait_cycle(
         )?;
     }
     Ok(())
+}
+
+fn write_dispatch(
+    out: &mut impl std::io::Write,
+    sample: Option<&DeliveryTiming>,
+) -> std::io::Result<()> {
+    if let Some(bounds) = sample {
+        write!(
+            out,
+            "prior producer {} ns, next return {} ns, next dispatch {} ns, ",
+            bounds.prior_producer.as_nanos(),
+            bounds.next_return.as_nanos(),
+            bounds.next_dispatch.as_nanos()
+        )?;
+    }
+    write_scheduler(out, sample.map(|s| s.timing))
 }
 
 fn write_scheduler(
@@ -899,6 +926,7 @@ impl Stats {
         // and follow the preceding one. At capacity only the latter remains.
         for gap in trace.iter_mut().rev().take(2) {
             if gap.packet == sequence {
+                gap.accepted = Some(accepted);
                 if let Some((index, prior)) = prior
                     && sequence.checked_sub(1) == Some(index)
                 {
@@ -906,6 +934,9 @@ impl Stats {
                 }
             } else if gap.packet.checked_add(1) == Some(sequence) {
                 gap.following_late = Some(current);
+                if let Some(edge) = gap.successor.as_mut() {
+                    edge.accepted = Some(accepted);
+                }
             }
         }
     }
@@ -1186,6 +1217,14 @@ impl Stats {
         if let Some(last) = self.trace.as_mut().and_then(|trace| trace.last_mut())
             && last.packet + 2 == self.packets
         {
+            last.successor = Some(Successor {
+                accepted: None,
+                dispatch: DeliveryTiming::between(&prior, &current),
+                frames: length,
+                offset: i128::from(first) - i128::from(start) - i128::from(length),
+                cycle_step: i128::from(graph.cycle) - i128::from(previous.cycle),
+                driver,
+            });
             last.next_depth = Some(current.native);
         }
         let timestamp = first.saturating_sub(start);
@@ -1252,6 +1291,8 @@ impl Stats {
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
+                accepted: None,
+                successor: None,
                 next_depth: None,
                 video,
                 before: previous.cycle,
@@ -1535,6 +1576,8 @@ impl Stats {
             handoff::write(out, name, trace)?;
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
+            writeln!(out, "{name} gap successors: {} intervals", trace.len())?;
+            writeln!(out, "{name} post-gap packets: {} intervals", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
             writeln!(
                 out,
@@ -1611,6 +1654,42 @@ impl Stats {
                 } else {
                     writeln!(out, "none")?;
                 }
+                write!(out, "{name} gap successor: {index} ")?;
+                if let Some(edge) = &interval.successor {
+                    write!(
+                        out,
+                        "after {} frames offset {}, cycle {}, driver ",
+                        edge.frames, edge.offset, edge.cycle_step
+                    )?;
+                    match edge.driver {
+                        Some(step) => writeln!(out, "{step}")?,
+                        None => writeln!(out, "unknown")?,
+                    }
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
+                let decision = |accepted| match accepted {
+                    Some(true) => "accepted",
+                    Some(false) => "rejected",
+                    None => "unknown",
+                };
+                let successor = interval
+                    .successor
+                    .as_ref()
+                    .map_or("unavailable", |edge| decision(edge.accepted));
+                write!(
+                    out,
+                    "{name} post-gap packet: {index} packet {} clock {}, successor clock {successor}, ",
+                    interval.packet,
+                    decision(interval.accepted)
+                )?;
+                write_dispatch(
+                    out,
+                    interval
+                        .successor
+                        .as_ref()
+                        .and_then(|edge| edge.dispatch.as_ref()),
+                )?;
                 let [before, after] = interval.native;
                 let driver = interval
                     .driver

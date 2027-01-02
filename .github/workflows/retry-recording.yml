@@ -1,7 +1,7 @@
-name: Compare three native dequeues at matched losses and covered cycles
+name: Verify native queue snapshots through the packet after each gap
 on:
   push:
-    branches: [probe/gap-queues-1025-20270102]
+    branches: [probe/loaded-dequeues-1026-20270102]
 permissions:
   contents: read
 env:
