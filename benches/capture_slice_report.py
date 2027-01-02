@@ -262,6 +262,52 @@ def compact_positions(take):
     return result
 
 
+def return_wakes(row):
+    """Validate both routes even when an interval is excluded from the latency cohort."""
+    readings = []
+    for name in ("system", "microphone"):
+        side = row[name]
+        if side["wait"] in ("no_gap", "multiple"):
+            if "return_wake" in side:
+                raise ValueError("return callback without a unique gap")
+            readings.append(None)
+            continue
+        value = side.get("return_wake")
+        if not isinstance(value, dict) or set(value) != {"driver_to_callback", "follower"}:
+            raise ValueError("incomplete return wake evidence")
+        delay, phase = value["driver_to_callback"], value["follower"]
+        if delay in ("recovery", "unknown_flags", "unmatched", "no_callback"):
+            if phase is not None:
+                raise ValueError("input execution inferred without callback evidence")
+        elif (delay not in ("early", "below", "reached", "uncertain", "no_wake")
+              or phase not in ("before", "inside", "after", "uncertain", "unavailable")):
+            raise ValueError("invalid return callback classification")
+        readings.append((delay, phase))
+    return readings
+
+
+def distant_wakes(result, row, readings, frames):
+    """Keep missing historical evidence in the shared far/rising/short-wait denominator."""
+    if readings is None:
+        result["far_wake_legacy"] += frames
+        return
+    same = row.get("same_ticks")
+    if type(same) is not bool or None in readings:
+        raise ValueError("need the endpoint comparison for both short waits")
+    if not same:
+        kind = "different_ticks"
+    elif any(delay not in ("below", "reached") for delay, _ in readings):
+        kind = "unresolved"
+    elif not all(phase == "inside" for _, phase in readings):
+        kind = "unconfirmed_execution"
+    else:
+        kind = "_".join(delay for delay, _ in readings)
+    result["far_wake_"+kind] += frames
+    for name, (delay, phase) in zip(("system", "microphone"), readings, strict=True):
+        result[f"far_{name}_delay_{delay}"] += frames
+        result[f"far_{name}_execution_{phase or 'unresolved'}"] += frames
+
+
 def distance_xruns(take, rows):
     """Check joint endpoint states against both the distance and shared-gap inventories."""
     items = take["compact_skips"]["xrun_distances"]
@@ -298,10 +344,13 @@ def distance_xruns(take, rows):
     expected = Counter()
     by_distance = Counter()
     with_waits = any("worker_distances" in row for row in take["compact_shared"])
+    with_wakes = any("return_wake" in row[name] for row in take["compact_shared"]
+                     for name in ("system", "microphone"))
     for row in take["compact_shared"]:
         a, b = (state(row[name]) for name in ("system", "microphone"))
         frames = row["mix_positions"].get("worker", 0)
         expected[a, b] += frames
+        readings = return_wakes(row) if with_wakes else None
         if not with_waits:
             continue
         split = row.get("worker_distances")
@@ -318,6 +367,8 @@ def distance_xruns(take, rows):
         for label, n in split.items():
             by_distance[label, a, b] += n
             result[f"shared_wait_{label}_{change}_{waits[0]}_{waits[1]}"] += n
+            if label == "far" and change == "both_rise" and waits == ["below", "below"]:
+                distant_wakes(result, row, readings, n)
     if with_waits and partitions != by_distance:
         raise ValueError("shared distances disagree with endpoint pairs")
     if (shared != expected or any(channels[label, name] != n for label, row in rows.items()

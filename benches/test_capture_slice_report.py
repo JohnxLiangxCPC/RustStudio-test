@@ -306,6 +306,39 @@ class SliceSummary(TestCase):
         with self.assertRaises(ValueError):
             distance_counts(case, positions)
 
+    def test_distant_wake_counts_keep_unmeasured_and_unconfirmed_positions(self):
+        from capture_slice_report import distance_xruns
+
+        def side(delay, phase):
+            return dict(wait="below", xruns="rise", return_wake=dict(driver_to_callback=delay, follower=phase))
+
+        s, m = side("below", "inside"), side("reached", "inside")
+        group = dict(same_ticks=True, mix_positions=dict(worker=5), worker_distances=dict(far=5),
+                     system=s, microphone=m)
+        item = dict(distance="far", frames=5, system="rise", microphone="rise")
+        def read():
+            return distance_xruns(dict(compact_shared=[group], compact_skips=dict(xrun_distances=[item])),
+                                  dict(far=dict(system=0, microphone=0, shared=5)))
+        self.assertEqual(read()["far_wake_below_reached"], 5)
+        self.assertEqual(read()["far_system_execution_inside"], 5)
+        group["same_ticks"] = False
+        self.assertEqual(read()["far_wake_different_ticks"], 5)
+        group["same_ticks"] = True
+        group["microphone"] = side("below", "after")
+        self.assertEqual(read()["far_wake_unconfirmed_execution"], 5)
+        group["microphone"] = side("no_callback", None)
+        self.assertEqual(read()["far_wake_unresolved"], 5)
+        self.assertEqual(read()["far_microphone_delay_no_callback"], 5)
+        for invalid in (side("recovery", "inside"), side("unknown", None), side("below", None),
+                        side("below", "invalid"), dict(wait="below", xruns="rise")):
+            group["microphone"] = invalid
+            with self.assertRaises(ValueError):
+                read()
+        del s["return_wake"]
+        self.assertEqual(read()["far_wake_legacy"], 5)
+        group["microphone"]["wait"] = "reached"
+        self.assertFalse(any(k.startswith("far_wake_") for k in read()))
+
     def test_shared_waits_reject_swapped_endpoint_pairs_even_with_identical_totals(self):
         from capture_slice_report import distance_xruns
         from copy import deepcopy
