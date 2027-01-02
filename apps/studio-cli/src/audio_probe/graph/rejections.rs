@@ -363,6 +363,54 @@ mod tests {
     }
 
     #[test]
+    fn first_repeat_timing_uses_only_the_first_pair_in_each_timeline() {
+        use super::super::super::EndpointStats;
+        use std::time::{Duration, Instant};
+        use studio_core::audio::ClockedInput;
+
+        for (traced, step, ticks) in [(false, 0, Some(128)), (true, -128, None)] {
+            let mut stats = EndpointStats::default();
+            if traced {
+                stats.dispatch.graph.enable_trace();
+            }
+            let mut input = ClockedInput::default();
+            let base = Instant::now();
+            for (i, start) in [0, 256, 256, 384, 640, 640].into_iter().enumerate() {
+                let mut graph = clock(256 + start);
+                if i == 2 {
+                    graph.cycle = (512 + step) as u64;
+                    graph.ticks = if traced { 384 } else { 640 };
+                }
+                let mut edge = Stats::test_boundary(graph, start, 128);
+                edge.dequeued = base + Duration::from_nanos(20000 * i as u64);
+                edge.requeued = edge.dequeued;
+                edge.dispatch = edge.dequeued;
+                edge.delivered = edge.dequeued + Duration::from_nanos(if i == 1 { 500 } else { 10 });
+                stats.dispatch.graph.observe_boundary(edge);
+                stats.observe_at(
+                    &mut input,
+                    start,
+                    &[[0.5; 2]; 128],
+                    false,
+                    edge.delivered,
+                    edge.dequeued,
+                );
+            }
+            let timing = stats.timing().dequeue.unwrap();
+            assert_eq!(timing.rejected_repeat_after_gap, 2);
+            let first = timing.first_repeat_timing.unwrap();
+            assert_eq!(first.graph_step, Some(step));
+            assert_eq!(first.stream_step, ticks);
+            assert_eq!(first.dequeue.as_nanos(), 20000);
+            assert_eq!(first.delivery.as_nanos(), 19510);
+            let mut out = Vec::new();
+            stats.write_dequeue(&mut out, "system").unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains(&format!("system return to first rejected repeat: {first}")));
+        }
+    }
+
+    #[test]
     fn rejection_indices_do_not_merge_duplicate_or_reversed_clocks() {
         let mut stats = Stats::default();
         stats.enable_trace();

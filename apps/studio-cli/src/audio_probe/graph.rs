@@ -1192,6 +1192,11 @@ impl Stats {
         }
     }
 
+    pub(super) fn delivery_clock(&self, dequeued: Instant, delivered: Instant) -> Option<GraphTime> {
+        let edge = self.previous?;
+        (edge.dequeued == dequeued && edge.delivered == delivered).then_some(edge.graph)
+    }
+
     // Each delivery is observed and pushed synchronously on this input.
     // Latch its result before a repeated timestamp can be rejected.
     pub(super) fn note_return_clock(&mut self, accepted: bool) {

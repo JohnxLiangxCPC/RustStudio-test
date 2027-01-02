@@ -117,6 +117,35 @@ impl std::fmt::Display for RepeatComparison {
     }
 }
 
+/// Elapsed time from the accepted return to the first rejected repeat.
+/// Clock offsets use 48 kHz frames. Only relative readings leave the probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatTiming {
+    pub dequeue: Duration,
+    pub delivery: Duration,
+    pub graph_step: Option<i128>,
+    pub stream_step: Option<u64>,
+}
+
+impl std::fmt::Display for RepeatTiming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "dequeue {} ns, mixer delivery {} ns, graph clock ",
+            self.dequeue.as_nanos(),
+            self.delivery.as_nanos()
+        )?;
+        match self.graph_step {
+            Some(step) => write!(f, "{step} frames")?,
+            None => write!(f, "unavailable")?,
+        }
+        match self.stream_step {
+            Some(step) => write!(f, ", stream ticks {step} frames"),
+            None => write!(f, ", stream ticks unavailable"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DequeueTiming {
     pub packets: u64,
@@ -125,6 +154,7 @@ pub struct DequeueTiming {
     pub rejected_repeat_after_gap: u64,
     /// Compared against the buffer once per input timeline, independent of tracing.
     pub first_repeat: Option<RepeatComparison>,
+    pub first_repeat_timing: Option<RepeatTiming>,
     /// Adjacent dequeue intervals exceeding the previous packet by over 2 ms.
     pub late: u64,
     pub late_with_gap: u64,

@@ -806,6 +806,8 @@ struct Dispatch {
     returned_after_gap: bool,
     rejected_repeat_after_gap: u64,
     first_repeat: Option<crate::RepeatComparison>,
+    first_repeat_timing: Option<crate::RepeatTiming>,
+    return_clock: Option<studio_platform::linux::audio::GraphTime>,
     rejected: Option<studio_core::audio::RejectionStats>,
     // Equal, different and unavailable stereo frames at rejection time.
     repeat_positions: Option<[u64; 3]>,
@@ -831,6 +833,7 @@ impl Dispatch {
             packets: self.native.packets,
             rejected_repeat_after_gap: self.rejected_repeat_after_gap,
             first_repeat: self.first_repeat,
+            first_repeat_timing: self.first_repeat_timing,
             late: self.native.late,
             late_with_gap: self.native.late_gaps,
             delivery_late: delivery.late,
@@ -901,6 +904,9 @@ impl EndpointStats {
                     out,
                     "{name} first rejected repeat vs buffered audio: {first}"
                 )?;
+            }
+            if let Some(timing) = dispatch.first_repeat_timing {
+                writeln!(out, "{name} return to first rejected repeat: {timing}")?;
             }
             if let Some([equal, different, unavailable]) = dispatch.repeat_positions {
                 writeln!(
@@ -1059,6 +1065,20 @@ impl EndpointStats {
                 && !discontinuity
                 && same_size.is_some_and(|(start, _, _)| start == first);
             if repeat {
+                if dispatch.rejected_repeat_after_gap == 0 {
+                    dispatch.first_repeat_timing = dispatch.accepted.and_then(|prior| {
+                        let clocks = dispatch
+                            .return_clock
+                            .zip(dispatch.graph.delivery_clock(dequeued, delivered));
+                        Some(crate::RepeatTiming {
+                            dequeue: dequeued.checked_duration_since(prior.dequeued)?,
+                            delivery: delivered.checked_duration_since(prior.delivered)?,
+                            graph_step: clocks
+                                .map(|(a, b)| i128::from(b.cycle) - i128::from(a.cycle)),
+                            stream_step: clocks.and_then(|(a, b)| b.advance(a)),
+                        })
+                    });
+                }
                 dispatch.rejected_repeat_after_gap += 1;
             }
             dispatch.returned_after_gap = dispatch.previous_accepted
@@ -1066,6 +1086,9 @@ impl EndpointStats {
                 && length > studio_core::audio::TIMESTAMP_TOLERANCE
                 && same_size
                     .is_some_and(|(start, _, _)| first.checked_sub(start) == Some(2 * length));
+            if dispatch.returned_after_gap && dispatch.rejected_repeat_after_gap == 0 {
+                dispatch.return_clock = dispatch.graph.delivery_clock(dequeued, delivered);
+            }
             if dispatch.returned_after_gap && let Some(end) = prior_end {
                 dispatch
                     .repeat_windows
@@ -1201,6 +1224,10 @@ fn rejected_repeat_after_gap_compares_first_packet_with_and_without_tracing() {
         let timing = stats.timing().dequeue.unwrap();
         assert_eq!(timing.rejected_repeat_after_gap, 2);
         assert_eq!(timing.first_repeat, Some(first));
+        let timing = timing.first_repeat_timing.unwrap();
+        assert_eq!(timing.graph_step, None);
+        assert_eq!(timing.stream_step, None);
+        assert!(timing.to_string().contains("graph clock unavailable"));
         assert_eq!(stats.dispatch.repeat_positions.is_some(), traced);
     }
 }
@@ -3042,6 +3069,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             peak_buffers: 1,
             rejected_repeat_after_gap: 0,
             first_repeat: None,
+            first_repeat_timing: None,
         })
     );
 }

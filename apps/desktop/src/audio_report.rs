@@ -3146,6 +3146,7 @@ mod tests {
                     peak_buffers: 1,
                     rejected_repeat_after_gap: 0,
                     first_repeat: None,
+                    first_repeat_timing: None,
                 }),
                 graph: Some(GraphGaps {
                     driver_matches: 2,
