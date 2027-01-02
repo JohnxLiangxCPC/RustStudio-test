@@ -1,7 +1,7 @@
-name: Check stereo evidence at incomplete numbered gap boundaries
+name: Exercise four known channel failure cases at missing packets
 on:
   push:
-    branches: [probe/channel-boundaries-1100-20270102]
+    branches: [probe/check-boundaries-1101-20270102]
 permissions:
   contents: read
 env:
@@ -44,6 +44,30 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Withhold four packets and mark one side of each gap in a temporary build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("apps/studio-cli/src/audio_probe.rs")
+          s=p.read_text()
+          marker="            // Only the first packet per input may start a new sequence."
+          assert s.count(marker)==1
+          s=s.replace(marker, """            static COUNTS: [std::sync::atomic::AtomicUsize; 2] = [const {std::sync::atomic::AtomicUsize::new(0)}; 2];
+                      let ordinal = COUNTS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                      let mut packet = packet;
+                      if i == 0 {
+                          packet.samples = match ordinal {
+                              1000 | 5000 | 10000 | 15000 => return,
+                              1001 => &[[0.0; 2]; 128],
+                              4999 => &[[0.75; 2]; 128],
+                              10001 => &[[0.125; 2]; 128],
+                              15001 => &[[0.0, 0.125]; 128],
+                              _ => packet.samples,
+                          };
+                      }
+          """+marker)
+          p.write_text(s)
+          PY
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
@@ -70,8 +94,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=3
-              for take in 128 128L; do
+              slots=4
+              for take in 128L; do
                 n=${take%L}
                 lock=
                 if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
@@ -84,7 +108,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(ModuleNotFoundError|ImportError|TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -100,7 +124,7 @@ jobs:
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
-          assert len(rows)==2
+          assert len(rows)==1
           for num,r in enumerate(rows,1):
               obs={"source":r.get("compact_source")}
 
@@ -142,5 +166,8 @@ jobs:
                   assert 0<obs["source"]["runs"]<=512
                   assert sum(obs["source"]["unverified"].values())==obs["source"]["packets"]-obs["source"]["verified"]
               print("::notice::profile",num,json.dumps(obs,separators=(",",":")))
+          edges=rows[0]["compact_xruns"]["system"]["observed"]["channel_edges"]
+          for side,kind in (("returned","both_zero"),("prior","invalid"),("returned","discontinuous"),("returned","left_zero")):
+              assert sum(e["missing"] for e in edges if e[side]==kind)>=128,(side,kind)
           assert all(r["stage"]=="compact coverage" for r in rows)
           PY
