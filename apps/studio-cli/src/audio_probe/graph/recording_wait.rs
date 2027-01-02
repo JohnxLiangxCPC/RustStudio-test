@@ -208,6 +208,57 @@ impl PacketLosses {
             .covered += frames;
     }
 
+    // Count mixer coverage after the gap, independent of whether any
+    // later input packet has the same size or contains audible samples.
+    fn write_recovery(
+        &self,
+        out: &mut impl Write,
+        peer: &Self,
+        end: u64,
+        losses: [&[Range<u64>]; 2],
+    ) -> io::Result<()> {
+        let mut complete = 0;
+        let mut interrupted = 0;
+        let mut truncated = 0;
+        for (&key, left) in &self.0 {
+            let (start, width, missing) = key;
+            let Some(right) = peer.0.get(&key) else {
+                continue;
+            };
+            if width != missing
+                || left.covered != width
+                || right.covered != width
+                || left.packet_return.is_none()
+                || left.packet_return != right.packet_return
+            {
+                continue;
+            }
+            // The gap itself is fully inside both validated mix maps.
+            let first = start + width;
+            if (end - first) / 3 < width {
+                truncated += 1;
+                continue;
+            }
+            let stop = first + 3 * width;
+            if losses.iter().any(|ranges| {
+                let i = ranges.partition_point(|span| span.end <= first);
+                ranges.get(i).is_some_and(|span| span.start < stop)
+            }) {
+                interrupted += 1;
+            } else {
+                complete += 1;
+            }
+        }
+        let total = complete + interrupted + truncated;
+        if total > 0 {
+            writeln!(
+                out,
+                "After shared one-packet gaps with matching graph timestamps, both inputs covered the next three packet lengths in {complete} of {total} cases. Further loss in {interrupted}. Insufficient recording time in {truncated}."
+            )?;
+        }
+        Ok(())
+    }
+
     fn write_pairs(&self, out: &mut impl Write, peer: &Self) -> io::Result<()> {
         let mut totals = [0u64; 4];
         let mut clocks = [0u64; 3];
@@ -691,12 +742,18 @@ impl PendingReads {
     }
 }
 
+struct InputSummary<'a> {
+    counts: [Counts; 2],
+    pending: Option<PendingReads>,
+    ranges: &'a [Range<u64>],
+}
+
 fn input(
     report: &AudioReport,
     index: usize,
     missing: u64,
     both: u64,
-) -> Option<([Counts; 2], Option<PendingReads>)> {
+) -> Option<InputSummary<'_>> {
     let levels = &report.levels;
     let origin = levels.origin?;
     let (shared, omitted) = levels.shared.trace()?;
@@ -742,7 +799,11 @@ fn input(
         .shared
         .shared_reads_outside_holes()
         .and_then(|reads| PendingReads::measure(reads, index, &jumps, timeline));
-    Some((counts, pending))
+    Some(InputSummary {
+        counts,
+        pending,
+        ranges,
+    })
 }
 
 // A single timestamp jump may span both loss classes and several disjoint
@@ -931,6 +992,7 @@ pub(in crate::audio_probe) fn recording_waits(
     let both = report.levels.control.both_missing_frames();
     let mut packets = [PacketLosses::default(), PacketLosses::default()];
     let mut shared_empty = [None, None];
+    let mut losses = [None, None];
     if both > 0
         && let Some(origin) = report.levels.origin
     {
@@ -998,7 +1060,12 @@ pub(in crate::audio_probe) fn recording_waits(
         if let Some(pairs) = &source.dispatch.graph.ready_pairs {
             pairs.write_comparison(out, name, source.stamps.packets, gaps)?;
         }
-        let Some((mut counts, pending)) = input(report, i, missing, both) else {
+        let Some(InputSummary {
+            mut counts,
+            pending,
+            ranges,
+        }) = input(report, i, missing, both)
+        else {
             writeln!(
                 out,
                 "{name} capture wait overlap unavailable (incomplete trace)."
@@ -1011,6 +1078,7 @@ pub(in crate::audio_probe) fn recording_waits(
         if let Some(pending) = pending {
             pending.write(out, name)?;
         }
+        losses[i] = Some(ranges);
         packets[i] = std::mem::take(&mut counts[1].packets);
         if let Some(trace) = &source.dispatch.graph.trace {
             write_adjacent(out, name, trace)?;
@@ -1033,7 +1101,16 @@ pub(in crate::audio_probe) fn recording_waits(
     {
         system.write_shared(out, &mic, both)?;
     }
-    packets[0].write_pairs(out, &packets[1])
+    packets[0].write_pairs(out, &packets[1])?;
+    if let [Some(system), Some(mic)] = losses
+        && let Some(end) = report
+            .levels
+            .origin
+            .and_then(|t| t.checked_add(report.expected))
+    {
+        packets[0].write_recovery(out, &packets[1], end, [system, mic])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1060,6 +1137,38 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn recovery_uses_both_loss_maps_and_three_full_prior_lengths() {
+        let mut system = PacketLosses::default();
+        let mut mic = PacketLosses::default();
+        let starts = [0, 1024, 2048, 3072, 4096, 5120, 6144];
+        for (index, start) in starts.into_iter().enumerate() {
+            let mut loss = Jump {
+                prior: 128,
+                packet_return: (index != 3).then_some(start + 256),
+                ..jump(start..start + 128, None)
+            };
+            system.add(&loss, 128);
+            if index == 4 {
+                loss.packet_return = Some(start + 257);
+            }
+            mic.add(&loss, if index == 5 { 127 } else { 128 });
+        }
+        let mut out = Vec::new();
+        system
+            .write_recovery(
+                &mut out,
+                &mic,
+                6144 + 511,
+                [&[0..128, 512..513, 1152..1153], &[2559..2560]],
+            )
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "After shared one-packet gaps with matching graph timestamps, both inputs covered the next three packet lengths in 1 of 4 cases. Further loss in 2. Insufficient recording time in 1.\n"
+        );
     }
 
     #[test]
