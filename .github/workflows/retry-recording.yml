@@ -1,7 +1,7 @@
-name: Verify four complete activation summaries with the numbered fixture enabled
+name: Compare both audio callback and dequeue with next advancing signals under load
 on:
   push:
-    branches: [probe/activation-totals-1285-20270102]
+    branches: [probe/signal-dequeue-1286-20270102]
 permissions:
   contents: read
 env:
@@ -77,7 +77,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for mode in inherited native native inherited; do
+              for mode in native inherited inherited native; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
@@ -120,7 +120,7 @@ jobs:
               assert r["player_request"]==str(n)+"/48000"
               mode,condition,totals=recording_conditions(r)
               settings.add(condition)
-              assert mode==("inherited" if num in (1,4) else "native")
+              assert mode==("native" if num in (1,4) else "inherited")
               assert condition[1]==3
               result=[]
               for name in ["system","microphone"]:
@@ -319,7 +319,7 @@ jobs:
                           assert p["callback"]["from_cycle_ns"]==[lower-10418,upper+10418]
                       t=p["transfers"]["steps"]["callback_ns"]
                       if t is None: assert p["rejected_wake"]["driver_to_callback"] in ("unmatched","no_callback")
-                      rejects.append([p["gap"]>=64,p["return_wake"],p["rejected_wake"],t,p["return_prior"],p["rejected_prior"]])
+                      rejects.append([p["gap"]>=64,p["return_wake"],p["rejected_wake"],t,p["return_next"],p["rejected_next"]])
                   controls.append([view["xruns"],len(view["repeat_windows"]),counts.most_common(),list(tail.values()),rejects])
               assert sum(distances.values())==pos.get("flat_order_prior_wide",0)
               joint=Counter()
@@ -338,7 +338,7 @@ jobs:
                               value=side["return_wake"]
                               previous=side["prior_activation"]
                               follow=side["wake_follow"]
-                              outcome.extend([value["driver_to_callback"],value["follower"],follow["status"],follow["signal"],follow["next_state"],follow["phase"],follow["clock_issue"],previous["state"],previous["phase"],previous["retained"]])
+                              outcome.extend([value["driver_to_callback"],value["follower"],follow["status"],follow["signal"],follow["next_state"],follow["phase"],follow["clock_issue"],previous["state"],side["next_signal"]["driver"],side["next_signal"]["input"]])
                           delays[tuple(outcome)]+=nframes
               assert sum(delays.values())==joint.get(("far","rise","rise","below","below"),0)
               print("::notice::jump",num,mode,totals["missing"],sched["wait_ns"],json.dumps([joint.most_common(),controls,delays.most_common()],separators=(",",":")))
@@ -390,7 +390,7 @@ jobs:
           assert len(settings)==1
           from capture_slice_report import compare
           report=compare(rows,compact=True)
-          assert report["first"]=="inherited"
+          assert report["first"]=="native"
           metrics=["missing","missing_before","missing_worker","missing_after","missing_boundary","missing_unanchored","shared","shared_worker","shared_worker_gap_flat","shared_worker_gap_rise","shared_worker_gap_uncertain","system_worker_xruns","microphone_worker_xruns","wait_ms_per_second"]
           for mode in ("inherited","native"):
               data=report[mode]

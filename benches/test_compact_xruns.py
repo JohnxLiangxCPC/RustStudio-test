@@ -168,6 +168,33 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(read(step=2).state, "disconnected")
         self.assertEqual(read(flags=2).state, "unavailable")
 
+    def test_next_signal_uses_both_clock_bounds_and_separate_driver_and_input_times(self):
+        stamp = 6_000_000
+        def cycle(i, time):
+            return dict(stamp=time, flags=0, sequence=i,
+                        driver_observation=dict(status="triggered", signal=time),
+                        followers=dict(node=dict(status="triggered", signal=time+30)))
+        history = [cycle(1, stamp), cycle(2, stamp+3_000_000)]
+        def read(lo, hi, delay):
+            callback = dict(from_cycle_ns=[-1, 1], from_reference_ns=[lo, hi], to_dequeue_ns=delay)
+            return compact.next_signal(history, 0, "node", dict(after=288, callback=callback))
+        self.assertEqual(read(2_999_980, 2_999_990, 20), ("during_transfer", "dequeued_before"))
+        self.assertEqual(read(2_999_980, 2_999_990, 10).driver, "uncertain")
+        self.assertEqual(read(2_999_999, 3_000_000, 40), ("uncertain", "during_transfer"))
+        self.assertEqual(read(3_000_000, 3_000_000, 0), ("callback_at_or_after", "dequeued_before"))
+        self.assertEqual(read(1, 1, None).driver, "no_callback")
+        for args in ((2, 1, 5), (1, 2, -1), (1, 2, True)):
+            with self.assertRaises(ValueError):
+                read(*args)
+        history[1]["followers"]["node"]["signal"] = stamp+30
+        self.assertEqual(read(1, 1, 1), ("dequeued_before", "same"))
+        history[1]["followers"]["node"]["signal"] -= 1
+        self.assertEqual(read(1, 1, 1).input, "reversed")
+        history[1]["flags"] = 2
+        self.assertEqual(read(1, 1, 1).driver, "unavailable")
+        history[1]["sequence"] += 1
+        self.assertEqual(read(1, 1, 1).driver, "disconnected")
+
     def test_rejected_callback_uses_the_correct_graph_reference_and_transfer(self):
         def cycle(t):
             stamp = t*3_000_000
@@ -178,11 +205,16 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         times = {144*t: [t-1] for t in range(1, 5)}
         callback = dict(from_cycle_ns=[40, 50], prior_frames=144, to_dequeue_ns=20)
         edge = dict(after=288, unique_clock=True, callback=callback)
-        def read(step, elapsed, same=False, prior=False):
+        def read(step, elapsed, same=False, prior=False, *, following=False, delay=20):
             transfers = dict(steps=dict(callback_ns=elapsed), prior=dict(callback_to_dequeue_ns=20),
-                             current=dict(dequeue_ns=elapsed or 0, callback_to_dequeue_ns=20, same_dispatch=same))
+                             current=dict(dequeue_ns=(elapsed or 0)+delay-20, callback_to_dequeue_ns=delay,
+                                          same_dispatch=same))
             row = dict(deliveries=dict(rejected_step=step), transfers=transfers)
-            return compact.rejection_observations(history, times, "node", edge, row)[int(prior)]
+            observations = compact.rejection_observations(history, times, "node", edge, row)
+            return observations[2 if following else int(prior)]
+        self.assertEqual(read(0, 2_999_900, following=True, delay=60), ("during_transfer", "dequeued_before"))
+        self.assertEqual(read(144, 2_999_900, following=True, delay=60), ("dequeued_before", "dequeued_before"))
+        self.assertEqual(read(288, 100, following=True), ("unmatched", "unmatched"))
         self.assertEqual(read(144, 15, prior=True), ("ordered", "inside", "none"))
         self.assertEqual(read(0, 15, prior=True), ("ordered", "after", "none"))
         self.assertEqual(read(144, None, prior=True), ("ordered", None, "none"))

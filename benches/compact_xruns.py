@@ -531,11 +531,61 @@ def prior_activation(history, index, node, edge):
     return PriorActivation("overlap" if finish > new else "ordered", phase, keep)
 
 
+NextSignal = namedtuple("NextSignal", "driver input")
+
+
+def next_signal(history, index, node, edge):
+    """Compare one callback and its dequeue with each adjacent advancing signal."""
+    from pipewire_cycles import cycle_reference_ns
+
+    def unknown(reason):
+        return NextSignal(reason, reason)
+
+    if index is None:
+        return unknown("unmatched")
+    if index+1 >= len(history):
+        return unknown("disconnected")
+    current, following = history[index:index+2]
+    if following["sequence"] != current["sequence"]+1:
+        return unknown("disconnected")
+    if any(recovery_flag(c) is not False for c in (current, following)):
+        return unknown("unavailable")
+    sample = edge.get("callback") or {}
+    bounds = sample.get("from_reference_ns", sample.get("from_cycle_ns"))
+    delay = sample.get("to_dequeue_ns")
+    if bounds is None or delay is None:
+        return unknown("no_callback")
+    low, high = bounds
+    if (type(low) is not int or type(high) is not int or low > high or not unsigned_clock(delay)
+            or ticks(current["stamp"]) != edge["after"]):
+        raise ValueError("invalid callback to dequeue window")
+    base = cycle_reference_ns(edge["after"])
+
+    def compare(name):
+        earlier = node_observation(current, name)[2]
+        later = node_observation(following, name)[2]
+        if earlier is None or later is None:
+            return "no_signal"
+        if later <= earlier:
+            return "same" if later == earlier else "reversed"
+        offset = later-base
+        if high+delay < offset:
+            return "dequeued_before"
+        if low >= offset:
+            return "callback_at_or_after"
+        if high < offset <= low+delay:
+            return "during_transfer"
+        return "uncertain"
+
+    return NextSignal(compare(None), compare(node))
+
+
 def rejection_observations(history, by_frame, node, edge, row):
     """Project the callback interval to the rejected delivery's own graph reference."""
     from pipewire_cycles import cycle_reference_ns
 
-    unmatched = ReturnWake("unmatched", None), PriorActivation("unmatched", None, None)
+    unmatched = (ReturnWake("unmatched", None), PriorActivation("unmatched", None, None),
+                 NextSignal("unmatched", "unmatched"))
     step = (row.get("deliveries") or {}).get("rejected_step")
     if step is None or not edge["unique_clock"]:
         return unmatched
@@ -554,7 +604,8 @@ def rejection_observations(history, by_frame, node, edge, row):
     elapsed = (transfers.get("steps") or {}).get("callback_ns")
     sample = edge.get("callback")
     if elapsed is None or not sample:
-        return ReturnWake("no_callback", None), prior_activation(history, j, node, {})
+        return (ReturnWake("no_callback", None), prior_activation(history, j, node, {}),
+                next_signal(history, j, node, {}))
     prior, current = transfers["prior"], transfers["current"]
     if (not unsigned_clock(elapsed) or prior["callback_to_dequeue_ns"] != sample["to_dequeue_ns"]
             or current["callback_to_dequeue_ns"] is None or current["same_dispatch"]
@@ -562,8 +613,10 @@ def rejection_observations(history, by_frame, node, edge, row):
         raise ValueError("invalid rejection callback interval")
     offset = elapsed + cycle_reference_ns(origin) - cycle_reference_ns(target)
     bounds = [t+offset for t in sample.get("from_reference_ns", sample["from_cycle_ns"])]
-    observation = dict(after=target, callback=dict(from_cycle_ns=bounds, prior_frames=sample["prior_frames"]))
-    return return_wake(history[j], node, observation), prior_activation(history, j, node, observation)
+    observation = dict(after=target, callback=dict(from_cycle_ns=bounds, prior_frames=sample["prior_frames"],
+                                                   to_dequeue_ns=current["callback_to_dequeue_ns"]))
+    return (return_wake(history[j], node, observation), prior_activation(history, j, node, observation),
+            next_signal(history, j, node, observation))
 
 
 def trigger_spacing(cycles, start, end, node):
@@ -765,6 +818,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["return_wake"] = return_wake(history[span[3]] if unique else None, node, edge)
         edge["wake_follow"] = follow_return(history, span[3] if unique else None, node, edge)
         edge["prior_activation"] = prior_activation(history, span[3] if unique else None, node, edge)
+        edge["next_signal"] = next_signal(history, span[3] if unique else None, node, edge)
         edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
         if edge["repeated_driver"]:
@@ -784,7 +838,9 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             row["callback"] = edge.get("callback")
             if "rejection_tick" in row:
                 row["return_wake"] = edge["return_wake"]._asdict()
-                rejected, preceding = rejection_observations(history, by_frame, node, edge, row)
+                rejected, preceding, following = rejection_observations(history, by_frame, node, edge, row)
+                row["return_next"] = edge["next_signal"]._asdict()
+                row["rejected_next"] = following._asdict()
                 row["rejected_wake"] = rejected._asdict()
                 row["return_prior"] = edge["prior_activation"]._asdict()
                 row["rejected_prior"] = preceding._asdict()
@@ -1016,13 +1072,14 @@ def shared_losses(tracks, ranges):
                 if wide != mic["wide_steps"] or len(wide) != edge["driver_steps"].wide:
                     raise ValueError("inconsistent wide driver observations")
                 timing = edge["driver_steps"], callbacks, repeated, followers, wide
-        wakes = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("return_wake")
-                      if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
-        follows = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("wake_follow")
-                        if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
-        priors = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("prior_activation")
-                       if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
-        key = sw, sx, mw, mx, same, source, timing, wakes, follows, priors
+        evidence = []
+        for name in INPUTS:
+            indices = part[name]["gaps"]
+            gap = tracks[name]["gaps"][indices[0]] if len(indices) == 1 else {}
+            evidence.append(tuple((field, gap[field]) for field in
+                                  ("return_wake", "wake_follow", "prior_activation", "next_signal")
+                                  if gap.get(field) is not None))
+        key = sw, sx, mw, mx, same, source, timing, tuple(evidence)
         groups[key] += part["frames"]
         if "mix_positions" in part:
             positions[key].update(part["mix_positions"])
@@ -1033,16 +1090,12 @@ def shared_losses(tracks, ranges):
             distances[key].update(split)
     rows = []
     for key, frames in groups.items():
-        sw, sx, mw, mx, same, source, timing, wakes, follows, priors = key
+        sw, sx, mw, mx, same, source, timing, evidence = key
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
-        for name, wake, follow, prior in zip(INPUTS, wakes, follows, priors, strict=True):
-            if prior is not None:
-                row[name]["prior_activation"] = prior._asdict()
-            if follow is not None:
-                row[name]["wake_follow"] = follow._asdict()
-            if wake is not None:
-                row[name]["return_wake"] = wake._asdict()
+        for name, observations in zip(INPUTS, evidence, strict=True):
+            for field, observation in observations:
+                row[name][field] = observation._asdict()
         if positions:
             if sum(positions[key].values()) != frames:
                 raise ValueError("incomplete shared position coverage")
