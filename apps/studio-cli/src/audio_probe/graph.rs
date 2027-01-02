@@ -1145,7 +1145,7 @@ impl Stats {
         });
     }
 
-    pub(super) fn observe_packet(&mut self, packet: &Packet<'_>, delivered: Instant) {
+    pub(super) fn observe_packet(&mut self, packet: &Packet<'_>, delivered: Instant, consumed: u64) {
         let current = Boundary {
             native: Native {
                 queue: packet.queue,
@@ -1162,10 +1162,10 @@ impl Stats {
             scheduler: packet.scheduler,
             delivered,
         };
-        self.observe_samples(current, packet.samples);
+        self.observe_samples(current, packet.samples, consumed);
     }
 
-    fn observe_samples(&mut self, current: Boundary, samples: &[studio_media::Stereo]) {
+    fn observe_samples(&mut self, current: Boundary, samples: &[studio_media::Stereo], consumed: u64) {
         self.trace_zeros(&current, samples);
         let before = self.empty_marked;
         let first = current.first;
@@ -1179,7 +1179,7 @@ impl Stats {
             self.empty_zero_returns += 1;
             self.empty_zero_return_frames += samples.len() as u128;
             self.first_zero.get_or_insert_with(|| FirstZero {
-                next: first,
+                next: first.max(consumed),
                 end: first.saturating_add(samples.len() as u64),
                 read: crate::ZeroReturnRead {
                     unchecked: samples.len() as u64,
@@ -3018,6 +3018,30 @@ mod tests {
     }
 
     #[test]
+    fn first_zero_return_keeps_already_consumed_positions_unchecked() {
+        for consumed in [480, 960] {
+            let mut stats = Stats::default();
+            stats.observe(time(0, 0), 0, 128);
+            let mut edge = Stats::test_boundary(time(416, 832), 416, 128);
+            edge.native.reasons = GapReasons::EMPTY_SIZED;
+            stats.observe_samples(edge, &[[0.0; 2]; 128], consumed);
+            assert_eq!(stats.pending_zero_read(), consumed == 480);
+            let mut input = ClockedInput::default();
+            let mut pcm = [[0.0; 2]; 480];
+            // Replaying a block that was consumed before delivery cannot
+            // turn a previously unchecked prefix into a measured loss.
+            for first in [0, 480] {
+                let coverage = input.read_coverage(first, &mut pcm);
+                stats.observe_zero_read(first, &pcm, &coverage);
+            }
+            let read = stats.snapshot().first_empty_zero_read.unwrap();
+            assert_eq!(read.unchecked, if consumed == 480 { 64 } else { 128 });
+            assert_eq!(read.missing, 128 - read.unchecked);
+            assert!(!stats.pending_zero_read());
+        }
+    }
+
+    #[test]
     fn first_zero_return_counts_only_observed_positions_once() {
         for traced in [false, true] {
             let mut stats = Stats::default();
@@ -3029,7 +3053,7 @@ mod tests {
             for first in [416, 800] {
                 let mut edge = Stats::test_boundary(time(first, first * 2), first, 128);
                 edge.native.reasons = GapReasons::EMPTY_SIZED;
-                stats.observe_samples(edge, &[[0.0; 2]; 128]);
+                stats.observe_samples(edge, &[[0.0; 2]; 128], 0);
             }
             assert!(stats.pending_zero_read());
             let mut input = ClockedInput::default();
@@ -3071,7 +3095,7 @@ mod tests {
                 let clock = time(first, first * 2);
                 let mut edge = Stats::test_boundary(clock, first, samples.len() as u64);
                 edge.native.reasons = reasons;
-                stats.observe_samples(edge, samples);
+                stats.observe_samples(edge, samples, 0);
             };
             let zero = [[0.0, -0.0]; 128];
             deliver(0, GapReasons::EMPTY_SIZED, &zero);
@@ -3409,6 +3433,7 @@ mod tests {
                         available,
                     },
                     now,
+                    0,
                 );
             }
             let mut bytes = Vec::new();

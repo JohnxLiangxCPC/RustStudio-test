@@ -844,8 +844,9 @@ impl Dispatch {
         &mut self,
         packet: &studio_platform::linux::audio::Packet<'_>,
         now: std::time::Instant,
+        consumed: u64,
     ) {
-        self.graph.observe_packet(packet, now);
+        self.graph.observe_packet(packet, now, consumed);
         #[cfg(feature = "linux-wait-trace")]
         if let Some(steps) = &mut self.steps {
             steps.observe(packet);
@@ -1973,7 +1974,9 @@ impl Inputs {
             {
                 self.levels.control.input_packet_frames(i, frames);
             }
-            self.stats[i].dispatch.observe(&packet, delivered);
+            self.stats[i]
+                .dispatch
+                .observe(&packet, delivered, self.buffers[i].consumed_until());
             observe(i, &packet);
             let rejected = self.stats[i].rejected;
             self.stats[i].observe_at(
@@ -2941,7 +2944,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
         };
         // Delay the second delivery without delaying its dequeue.
         let now = start + Duration::from_millis(if sample == 0 { 35 } else { 50 });
-        dispatch.observe(&packet, now);
+        dispatch.observe(&packet, now, 0);
         dispatch.native.observe(sample, 480, packet.dequeued);
         delivered.observe(sample, 480, now);
     }
