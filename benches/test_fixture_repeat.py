@@ -56,6 +56,27 @@ class RepeatedMix(unittest.TestCase):
         t["rejections"]["system"]["gap_packets"][0]["returning"]["late_frames"] = 1
         self.assertEqual(summarize(t)["mix"]["inside"]["labelled_shared"], 0)
 
+    def test_private_pause_requires_independent_packet_offsets_on_both_routes(self):
+        from fixture_repeat import pause_coverage
+        t = recording()
+        t.update(extra_encoder=False, extra_encoder_fps=None)
+        t["audio_server_pause"] = dict(mix_interval=[1064, 1448], requested_ms=8,
+                                       observed_ns=8000000, confirmed_ticks=384, packet_offsets={})
+        for name in ("system", "microphone"):
+            for g in t["packets"][name]["gaps"]:
+                g.update(driver_minus_raw_start=0, driver_minus_raw_end=0)
+            t["audio_server_pause"]["packet_offsets"][name] = [[-192, -320], [9408, 9280]]
+        data = pause_coverage(t)
+        self.assertEqual(data["during"]["labelled_shared"], 64)
+        self.assertEqual(data["remaining"]["shared"], 192)
+        self.assertEqual(data["anchors"], 4)
+        t["audio_server_pause"]["packet_offsets"]["microphone"][1][0] += 1
+        with self.assertRaisesRegex(ValueError, "packet clock"):
+            pause_coverage(t)
+        t["audio_server_pause"]["observed_ns"] -= 1
+        with self.assertRaisesRegex(ValueError, "stop interval"):
+            pause_coverage(t)
+
     def test_no_implicit_zero_when_clock_or_mix_evidence_is_invalid(self):
         for change in ("clock", "period", "anchor", "total", "labels"):
             t = recording()

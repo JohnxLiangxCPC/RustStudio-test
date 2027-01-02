@@ -80,6 +80,32 @@ def partition(zone, tracks, verified, capture):
     return buckets, windows
 
 
+def pause_coverage(take):
+    """Intersect the confirmed server stop with mix positions, independently of xrun timing."""
+    review(take)
+    tracks = take.get("cycles") or take["packets"]
+    hold = take["audio_server_pause"]
+    a, b = hold["mix_interval"]
+    if (take["extra_encoder"] or type(a) is not int or type(b) is not int or not 0 < a < b < RATE*60
+            or b-a != hold["confirmed_ticks"] or not 1 <= hold["requested_ms"] <= 100
+            or hold["observed_ns"] < hold["requested_ms"]*10**6
+            or abs((b-a)*10**9-hold["observed_ns"]*RATE) >= 10**9):
+        raise ValueError("invalid private stop interval")
+    checks = 0
+    for name in TRACKS:
+        for gap, (start, stop) in zip(tracks[name]["gaps"], hold["packet_offsets"][name], strict=True):
+            left = gap["start"]+gap["driver_minus_raw_start"]-gap["prior_frames"]
+            right = gap["start"]+gap["frames"]+gap["driver_minus_raw_end"]
+            if (left-start, right-stop) != (a, b):
+                raise ValueError("pause disagrees with packet clock")
+            checks += 1
+    if not checks:
+        raise ValueError("no packet anchor for private pause")
+    zone = [(0, a, "outside"), (a, b, 0), (b, RATE*60, "outside")]
+    buckets, _ = partition(zone, tracks, source_match(take, tracks["system"]), take["capture"])
+    return dict(during=buckets["inside"], remaining=buckets["outside"], anchors=checks)
+
+
 def summarize(take):
     # Require complete worker counter partitions, raw admissions and labelled mix clocks.
     checked = audit(take)

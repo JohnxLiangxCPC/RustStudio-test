@@ -343,10 +343,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         schedule = (1, 25, SECONDS-2)
     audio_stop = None
     if server_pause_ms is not None:
+        controlled = labelled_switch and paired_workers and player_first and recorder_lock and not extra_encoder
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
-                or temporary_player is not None or reference_pause or trace_encoder):
-            raise ValueError("need a traced 1 to 100 ms test audio server pause without other interruptions")
-        schedule = (1, 25, SECONDS-2)
+                or temporary_player is not None and not controlled or reference_pause or trace_encoder):
+            raise ValueError("need a traced 1 to 100 ms test audio server pause with stable playback")
+        # The temporary client has left by second 16 and will not rejoin until 45.
+        schedule = tuple(sorted((*schedule, 25)))
     if trace_encoder and (not extra_encoder or not trace_cycles or reference_pause):
         raise ValueError("encoder timing requires a continuous encoder and cycle trace")
     phase_points = []
@@ -527,6 +529,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
+                        if server_pause_ms is not None and second == 25:
+                            from audio_server_hold import hold
+                            audio_stop = hold(audio_daemon, audio_config, server_pause_ms)
+                            continue
                         if temporary_player is not None:
                             if second == (45 if player_first else 15):
                                 extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
@@ -537,10 +543,6 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             if second not in (1, SECONDS-2):
                                 phase_points.append(sample(handle))
                                 continue
-                        if server_pause_ms is not None and index == 1:
-                            from audio_server_hold import hold
-                            audio_stop = hold(audio_daemon, audio_config, server_pause_ms)
-                            continue
                         if player_pause_ms is not None and index == 1:
                             from audio_server_hold import hold_player
                             audio_stop = hold_player(player, tone, player_pause_ms)
@@ -622,6 +624,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             key = "audio_server_pause" if server_pause_ms is not None else "audio_player_pause"
             report[key] = dict(requested_ms=server_pause_ms or player_pause_ms,
                                **describe(audio_stop, points[0][1], points[1][0], text))
+            if labelled_switch:
+                from lite_mixer_onsets import mix_origin
+                from pipewire_cycles import ticks
+                origin = mix_origin(text, ("system", "microphone"), private=False)
+                if origin is not None:
+                    report[key]["mix_interval"] = [ticks(t)-origin for t in audio_stop[1:3]]
         report["input_sizes"] = input_sizes(text)
         if labelled_switch:
             report["labelled_switch"] = True

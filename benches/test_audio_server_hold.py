@@ -18,6 +18,19 @@ class AudioServerHold(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "test audio server pause"):
                 hd.trial(None, None, None, None, {}, **opts)
 
+    def test_only_single_unloaded_locked_switch_accepts_a_midpoint_server_pause(self):
+        from full_hd_player import SCHEDULE
+        opts = dict(temporary_player=128, player_frames=256, recorder_lock=True, player_first=True,
+                    numbered_returns=True, trace_cycles=True, paired_workers=True,
+                    decode_audio_gaps=True, aac_edits=True, server_pause_ms=14)
+        self.assertFalse(any(16 < t < 44 for t in SCHEDULE))
+        with patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+            with self.assertRaisesRegex(RuntimeError, "start trial"):
+                hd.trial(None, None, None, None, {}, **opts)
+            for key in ("player_first", "recorder_lock", "numbered_returns", "paired_workers", "extra_encoder"):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "test audio server pause"):
+                    hd.trial(None, None, None, None, {}, **(opts | {key: not opts.get(key)}))
+
     def test_private_player_requires_a_dedicated_control(self):
         for change in (dict(player_pause_ms=101), dict(player_pause_ms=True), dict(server_pause_ms=8),
                        dict(reference_pause=True), dict(trace_driver_timers=False), dict(trace_encoder=True)):

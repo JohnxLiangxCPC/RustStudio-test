@@ -1,7 +1,7 @@
-name: Compare source skips and mix loss across repeated and unique intervals
+name: Compare labelled mixer loss during controlled private server holds
 on:
   push:
-    branches: [probe/repeat-mix-961-20270102]
+    branches: [probe/known-stop-coverage-962-20270102]
 permissions:
   contents: read
 env:
@@ -64,14 +64,12 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for fps in 30 25 0; do
-                opt=""
-                if test "$fps" -gt 0; then opt="--extra-encoder-fps $fps --extra-encoder-nice 0 --trace-encoder"; fi
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
+              for ms in 8 14; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers --audio-server-pause-ms "$ms" || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -84,92 +82,23 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          from fixture_cadence import summarize, compare, verify_rejections
-          assert [r["extra_encoder_fps"] or 0 for r in rows]==[30,25,0]
-          for r in rows:
-              fps=r["extra_encoder_fps"] or 0
+          from fixture_repeat import summarize, pause_coverage
+          assert len(rows)==2
+          for r,ms in zip(rows,(8,14)):
               c=r.get("capture",{})
-              b=r.get("source_blocks",{})
-              tracks=r.get("cycles",r.get("packets",{}))
-              errors=r.get("discontinuity",{}).get("unaligned",{})
-              print("evidence",fps,r["stage"],len(r.get("files",[])),r.get("discontinuity",{}).get("scope"),r.get("discontinuity",{}).get("tick_step"),sorted(k for k in r if k.endswith("_error")))
-              if not tracks or not r.get("rejections") or not r.get("fixture_steps"):
-                  print("::error::missing packet evidence",fps)
-                  continue
-              counts=[]
-              from fixture_admission import review
+              h=r.get("audio_server_pause",{})
+              failure=r.get("discontinuity",{}).get("unaligned",{})
+              print("::notice::hold",ms,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),h.get("observed_ns"),h.get("mix_interval"),failure.get("repeated_edges"),r.get("rejected_mix"))
               try:
-                  audit=review(r)
+                  assert len(r["files"])==7 and h["requested_ms"]==ms
+                  print("::notice::coverage",ms,pause_coverage(r))
+                  if failure:
+                      s=summarize(r)
+                      windows=s.pop("windows")
+                      print("::notice::clock",ms,s)
+                      print("::notice::bounds",ms,[(w["mix"]["shared"],w["xruns"],w["waits_ns"]) for w in windows[:8]])
               except Exception as exc:
-                  print("::error::audit",fps,type(exc).__name__,str(exc)[:120])
+                  print("::error::hold evidence",ms,type(exc).__name__,str(exc)[:120])
                   raise
-              rejected=[]
-              for name in ("system","microphone"):
-                  q=r["rejections"][name]
-                  s=r["fixture_steps"][name]
-                  assert s["verified_snapshots"]==len(tracks[name]["gaps"]) and s["returning_packets"]
-                  try:
-                      adjacent=verify_rejections(r,name)
-                  except Exception as e:
-                      print("::error::admission",fps,name,type(e).__name__,str(e)[:100])
-                      raise
-                  for item in audit[name]["rows"]:
-                      neighbors=[(x["role"],x["gap"]) for x in item["neighbors"]]
-                      rejected.append((name,item["packet"],item.get("start_step"),item.get("cycle_step"),item["mix_overlap"],neighbors,item.get("skip_before"),item.get("skip_after")))
-                  counts.append((s["packets"],s["verified_snapshots"],len(q["rows"]),q["omitted"],tracks[name].get("worker_xruns"),adjacent))
-              print("::notice::capture",fps,r["stage"],[c[k] for k in ("frames","drops","repeats","late_slots","system","microphone","both")],c["encoder"]["over_budget"],len(r["files"]),r["external"],counts,errors.get("repeated_edges"),r["shared_spacing"],r["rejected_mix"],r.get("discontinuity",{}).get("tick_step"),rejected[:6])
-              assert b and sum(x["end"]-x["start"] for x in b["mix"])==c["system"] and len(r["files"])==7
-              assert not c["missing"] or "input_returns" in tracks["interruptions"]
-              assert r["player_request"]=="256/48000" and "paired_workers" in r
-              if fps:
-                  assert r["priority"]["encoder_nice"]==0 and r["priority"]["frames"]>0
-              assert set(r["rejected_mix"])=={n for n in ("system","microphone") if r["rejections"][n]["rows"]}
-              assert "node_logs" not in r
-              if rejected:
-                  print("refused",fps,rejected[:8])
-              if r["stage"]!="complete":
-                  if errors:
-                      from fixture_repeat import summarize as repeat_mix
-                      try:
-                          stats=repeat_mix(r)
-                          windows=stats.pop("windows")
-                      except Exception as e:
-                          print("::error::repeat",fps,type(e).__name__,str(e)[:120],errors.get("mix_clock_error"),bool(errors.get("mix_clock")))
-                          raise
-                      print("::notice::distribution",fps,stats)
-                      print("::notice::windows",fps,[(w["mix"]["shared"],w["mix"]["labelled_shared"],list(w["xruns"].values()),w["waits_ns"]) for w in windows][:8])
-                      print("failed clock",fps,errors["xruns"],errors["repeat_windows"],errors["outside_xruns"],errors["omitted_windows"])
-                  continue
-              report=summarize(r)
-              data=report.pop("rows")
-              print("cadence",fps,report,[d["start"] for d in data])
-              if fps:
-                  a=r["encoder_activity"]
-                  print("encoder",fps,[a[k] for k in ("samples","span_ns","cpu_ns","max_unsampled_ns")],r["paired_workers"]["sampler"])
-                  from fixture_load import review as audit_phase
-                  try:
-                      summary=audit_phase(r)
-                  except Exception as exc:
-                      print("::error::phase",fps,type(exc).__name__,str(exc)[:160])
-                      raise
-                  changes=summary.pop("rows")
-                  print("::notice::verified load",summary,[a[k] for k in ("samples","span_ns","cpu_ns","max_unsampled_ns")],r["paired_workers"]["sampler"])
-                  print("changes",fps,[(x["start"],list(x["change"].values())) for x in changes][:10])
-                  def limits(p):
-                      if not p: return None
-                      w=p["workers"]
-                      e=p["encoder"] or {}
-                      return [e.get("inner_ns"),e.get("outer_ns"),*w["capture"]["wait_ns"],*w["server"]["wait_ns"]]
-                  windows={x["start"]:x for x in r["one_packet"] if x.get("encoder_phase")}
-                  print("matched",fps,len(windows),len(r["one_packet"]))
-                  for d in data[:18]:
-                      x=windows.get(d["start"])
-                      if x:
-                          p=x["encoder_phase"]
-                          assert p["gap"]["workers"]==x["whole"]
-                          print("phase",fps,d["start"],d["xruns"],d["waits_ns"],*[limits(p[k]) for k in ("gap","before","after")])
-                  print("::notice::limits",fps,[(x["start"],x["xruns"],x["return_wait_ns"],x["change"],x["limits_ns"],x["charges"]) for x in changes][:18])
-              if not fps: print("::notice::base",report,data[:10])
-          assert all(r["stage"]=="complete" and "fixture_steps" in r for r in rows)
-          print("::notice::verified",[(x["fps"],x["exact_with_75_cycles"],x["both_xrun"],x["rejected_near_gaps"]) for x in compare(rows)])
+          assert all(r["stage"]=="complete" for r in rows)
           PY
