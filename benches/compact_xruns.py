@@ -30,7 +30,8 @@ def wait_classes(text, name, edges, detailed):
 
     _, timing, spans = trace_timing(text, name, detailed)
     lines = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
-    for edge, (prior, _, _) in zip(edges[:detailed], timing, strict=True):
+    for edge, (prior, dequeue, delivery) in zip(edges[:detailed], timing, strict=True):
+        edge["intervals_ns"] = dequeue, delivery
         wait = edge["wait_ns"]
         edge["wait_class"] = "U" if wait is None else "L" if wait*48000 >= prior*10**9 else "S"
     if lines:
@@ -38,6 +39,25 @@ def wait_classes(text, name, edges, detailed):
                 zip(edges[:detailed], timing, spans, lines, strict=True)):
             poll = native_poll_timing(line, name, i, span)
             edge["callback"] = callback_window(poll, prior)
+
+
+def check_return_transfer(edge, prior):
+    """The detailed gap and the preceding rejection sample share one delivery."""
+    if prior is None:
+        return
+    if "intervals_ns" in edge:
+        if (edge["intervals_ns"] != (prior["dequeue_ns"], prior["delivery_ns"])
+                or edge["wait_ns"] != prior["wait_ns"]):
+            raise ValueError("return timing disagrees with the gap")
+        if "callback" in edge and ((edge["callback"] or {}).get("to_dequeue_ns")
+                                   != prior["callback_to_dequeue_ns"]):
+            raise ValueError("return callback disagrees with the gap")
+    elif "frames" in edge:
+        # Repeat pairs require a gap exactly one packet wide.
+        wait = prior["wait_ns"]
+        kind = "U" if wait is None else "L" if wait*48000 >= edge["frames"]*10**9 else "S"
+        if edge["wait_class"] != kind:
+            raise ValueError("return wait disagrees with compact gap")
 
 
 def rejection_tick(match, observed):
@@ -214,6 +234,9 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
                               rejection_tick=rejection_tick(match, by_frame.get(event["cycle"])),
                               dispatch=event["dispatch"], channels=event["channels"],
                               alignment=event["alignment"], prior_missing=event["prior"], repeated_missing=event["repeated"]))
+            if "transfers" in event:
+                check_return_transfer(edge, event["transfers"]["prior"])
+                pairs[-1]["transfers"] = event["transfers"]
             if route is not None:
                 pairs[-1]["route"] = route_window(route, match)
             if "source" in event:

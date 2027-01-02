@@ -160,6 +160,58 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     return result, events
 
 
+def transfer_sample(part):
+    if part == "unavailable":
+        return None
+    match = re.fullmatch(r"dequeue (\d+) delivery (\d+) hold (\d+) producer (\d+) consumer (\d+) "
+                         r"same dispatch (true|false) callback (\d+|unavailable) wait (\d+|unavailable)", part)
+    if not match:
+        raise ValueError("invalid rejection transfer")
+    keys = ("dequeue_ns", "delivery_ns", "hold_ns", "producer_ns", "consumer_ns",
+            "callback_to_dequeue_ns", "wait_ns")
+    fields = match.groups()[:5]+match.groups()[6:]
+    values = [None if s == "unavailable" else int(s) for s in fields]
+    if any(n is not None and n >= 2**64 for n in values):
+        raise ValueError("invalid transfer duration")
+    row = dict(zip(keys, values, strict=True))
+    row["same_dispatch"] = match[6] == "true"
+    callback = row["callback_to_dequeue_ns"]
+    if (callback is not None and callback > row["dequeue_ns"]
+            or row["same_dispatch"] and (callback is not None or row["wait_ns"] is not None)):
+        raise ValueError("invalid callback or scheduler evidence")
+    return row
+
+
+def rejection_transfers(text, name, rows):
+    """Join by delivery index even when successive packet starts are identical."""
+    prefix = f"{name} rejection transfers ns: packet "
+    lines = [s for s in text.splitlines() if s.startswith(name+" rejection transfers")]
+    if not lines and " rejection transfers ns:" not in text:
+        return None
+    result = {}
+    for packet, line in zip(rows, lines, strict=True):
+        start = f"{prefix}{packet}, prior "
+        if not line.startswith(start):
+            raise ValueError("wrong rejection transfer order")
+        before, after = map(transfer_sample, line[len(start):].split(", current "))
+        if (before and packet < 2) or (after and not packet):
+            raise ValueError("transfer before the first packet")
+        if before and after:
+            # From dequeue to worker dispatch and then on to the mixer.
+            delta = (after["dequeue_ns"] + after["hold_ns"] + after["producer_ns"]
+                     - before["hold_ns"] - before["producer_ns"])
+            if (delta < 0 or after["same_dispatch"] != (delta == 0)
+                    or delta + after["consumer_ns"] != after["delivery_ns"] + before["consumer_ns"]):
+                raise ValueError("inconsistent rejection transfer timing")
+            if (after["callback_to_dequeue_ns"] is not None
+                    and after["callback_to_dequeue_ns"] > after["dequeue_ns"]-before["hold_ns"]-before["producer_ns"]):
+                raise ValueError("callback precedes prior dispatch")
+        if packet-1 in result and before != result[packet-1]["current"]:
+            raise ValueError("adjacent rejections disagree on the shared packet")
+        result[packet] = dict(prior=before, current=after)
+    return result
+
+
 def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
     """Join scheduler deltas by rejection number, including repeats after the gap trace fills."""
     rows, info = inventory
@@ -167,6 +219,7 @@ def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
     lines = [s for s in text.splitlines() if s.startswith(prefix)]
     if len(lines) != len(rows):
         raise ValueError("incomplete rejection dispatch inventory")
+    transfers = rejection_transfers(text, name, rows)
     totals = dict(reached=0, below=0, unavailable=0, variable=0, omitted=info["omitted"])
     post = [s for s in text.splitlines() if s.startswith(name+" post-gap packet: ")]
     for packet, line in zip(rows, lines, strict=True):
@@ -184,9 +237,15 @@ def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
             wait = timing["runnable_wait_ns"]
             bucket = "reached" if wait*48000 >= sizes["min_frames"]*10**9 else "below"
         totals[bucket] += 1
+        if transfers is not None:
+            current = transfers[packet]["current"]
+            if current and current["wait_ns"] != (timing and timing["runnable_wait_ns"]):
+                raise ValueError("rejection transfer disagrees with dispatch wait")
         if not events or packet not in events:
             continue
         event = events[packet]
+        if transfers is not None:
+            event["transfers"] = transfers[packet]
         index = event["gap"]
         if edges[index]["packet_index"]+1 != packet:
             raise ValueError("rejection dispatch follows another return")

@@ -38,6 +38,19 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             with self.assertRaises(ValueError):
                 read(bad)
 
+    def test_return_transfer_checks_detailed_callback_and_compact_wait(self):
+        prior = dict(dequeue_ns=100, delivery_ns=151, wait_ns=0, callback_to_dequeue_ns=37)
+        edge = dict(intervals_ns=(100, 151), wait_ns=0, callback=dict(to_dequeue_ns=37))
+        compact.check_return_transfer(edge, prior)
+        for key in prior:
+            with self.assertRaises(ValueError):
+                compact.check_return_transfer(edge, dict(prior, **{key: prior[key]+1}))
+        tail = dict(frames=128, wait_class="S")
+        compact.check_return_transfer(tail, prior)
+        for wait in (None, 2666667):
+            with self.assertRaises(ValueError):
+                compact.check_return_transfer(tail, dict(prior, wait_ns=wait))
+
     def test_shared_increments_and_ambiguous_losses_never_double_count(self):
         result = self.read()
         self.assertEqual(result["increments"], dict(interval_only=1, shared=1, following_only=2, remainder=0))

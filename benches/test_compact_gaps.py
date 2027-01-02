@@ -120,6 +120,34 @@ system repeat channels: packet 2, 30 left only, 33 right only, 35 both differ"""
         with self.assertRaises(ValueError):
             read(text+"\n"+text.splitlines()[-1])
 
+    def test_transfer_pairs_keep_measured_zero_and_require_delivery_identity(self):
+        sample = "dequeue 100 delivery 151 hold 5 producer 35 consumer 11 same dispatch false callback 37 wait 0"
+        batch = ("dequeue 20 delivery 1 hold 3 producer 17 consumer 12 same dispatch true "
+                 "callback unavailable wait unavailable")
+        prefix = "system rejection transfers ns: packet "
+        text = f"{prefix}2, prior {sample}, current {batch}\n{prefix}3, prior {batch}, current unavailable"
+
+        def read(value):
+            return compact.rejection_transfers(value, "system", {2: (), 3: ()})
+
+        self.assertIsNone(read(""))
+        pair = read(text)
+        self.assertEqual(pair[2]["prior"]["wait_ns"], 0)
+        self.assertEqual(pair[2]["current"], pair[3]["prior"])
+        self.assertTrue(pair[3]["prior"]["same_dispatch"])
+        self.assertIsNone(pair[2]["current"]["callback_to_dequeue_ns"])
+        self.assertIsNone(pair[3]["current"])
+        for old, new in (("packet 2", "packet 1"), ("delivery 1 hold", "delivery 2 hold"),
+                         ("true", "false"), ("callback unavailable", "callback 0"),
+                         ("wait unavailable", "wait 0"), ("producer 35", "producer 34"),
+                         ("wait 0", f"wait {2**64}"), ("callback 37", "callback 101")):
+            with self.assertRaises(ValueError):
+                read(text.replace(old, new, 1))
+        with self.assertRaises(ValueError):
+            read(text.splitlines()[0])
+        with self.assertRaises(ValueError):
+            read(text.replace("3, prior "+batch, "3, prior unavailable"))
+
     def test_rejection_dispatch_independently_matches_post_gap_measurement(self):
         text = """system rejection dispatch: packet 2, elapsed 70 ns, CPU 0 ns, runnable wait 0 ns, timeslices 0
 system rejection dispatch: packet 3, unavailable
