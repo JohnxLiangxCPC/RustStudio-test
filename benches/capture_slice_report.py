@@ -262,13 +262,35 @@ def compact_positions(take):
     return result
 
 
-def return_wakes(row):
+def validate_prior(side, delay):
+    """A prior execution describes overlap only, never the current callback's owner."""
+    prior = side.get("prior_activation")
+    if not isinstance(prior, dict) or set(prior) != {"state", "phase", "retained"}:
+        raise ValueError("incomplete prior execution")
+    state, phase, kept = prior["state"], prior["phase"], prior["retained"]
+    if state in ("ordered", "overlap"):
+        if kept not in ("none", "wake", "finish", "both"):
+            raise ValueError("invalid prior timestamp equality")
+        if delay in ("recovery", "unknown_flags", "unmatched"):
+            raise ValueError("prior input comparison across unusable clocks")
+        if delay == "no_callback":
+            if phase is not None:
+                raise ValueError("prior execution phase without callback")
+        elif phase not in ("before", "inside", "after", "uncertain"):
+            raise ValueError("invalid prior execution phase")
+    elif (state not in ("unmatched", "disconnected", "unavailable", "no_signal",
+                        "same", "reversed", "pending", "invalid")
+          or phase is not None or kept is not None):
+        raise ValueError("unexpected prior activation evidence")
+
+
+def return_wakes(row, *, with_prior=False):
     """Validate both routes even when an interval is excluded from the latency cohort."""
     readings = []
     for name in ("system", "microphone"):
         side = row[name]
         if side["wait"] in ("no_gap", "multiple"):
-            if "return_wake" in side:
+            if "return_wake" in side or "prior_activation" in side:
                 raise ValueError("return callback without a unique gap")
             readings.append(None)
             continue
@@ -282,12 +304,23 @@ def return_wakes(row):
         elif (delay not in ("early", "below", "reached", "uncertain", "no_wake")
               or phase not in ("before", "inside", "after", "uncertain", "unavailable")):
             raise ValueError("invalid return callback classification")
+        if with_prior:
+            validate_prior(side, delay)
         readings.append((delay, phase))
     return readings
 
 
 def distant_wakes(result, row, readings, frames):
     """Keep missing historical evidence in the shared far/rising/short-wait denominator."""
+    for name in ("system", "microphone"):
+        prior = row[name].get("prior_activation")
+        if prior is None:
+            result[f"far_{name}_prior_legacy"] += frames
+            continue
+        result[f"far_{name}_prior_{prior['state']}"] += frames
+        if prior["retained"] is not None:
+            result[f"far_{name}_retained_{prior['retained']}"] += frames
+            result[f"far_{name}_prior_phase_{prior['phase'] or 'unmeasured'}"] += frames
     if readings is None:
         result["far_wake_legacy"] += frames
         return
@@ -344,13 +377,15 @@ def distance_xruns(take, rows):
     expected = Counter()
     by_distance = Counter()
     with_waits = any("worker_distances" in row for row in take["compact_shared"])
-    with_wakes = any("return_wake" in row[name] for row in take["compact_shared"]
+    with_prior = any("prior_activation" in row[name] for row in take["compact_shared"]
                      for name in ("system", "microphone"))
+    with_wakes = with_prior or any("return_wake" in row[name] for row in take["compact_shared"]
+                                   for name in ("system", "microphone"))
     for row in take["compact_shared"]:
         a, b = (state(row[name]) for name in ("system", "microphone"))
         frames = row["mix_positions"].get("worker", 0)
         expected[a, b] += frames
-        readings = return_wakes(row) if with_wakes else None
+        readings = return_wakes(row, with_prior=with_prior) if with_wakes else None
         if not with_waits:
             continue
         split = row.get("worker_distances")

@@ -339,6 +339,38 @@ class SliceSummary(TestCase):
         group["microphone"]["wait"] = "reached"
         self.assertFalse(any(k.startswith("far_wake_") for k in read()))
 
+    def test_prior_activation_never_substitutes_for_current_execution(self):
+        from capture_slice_report import distance_xruns
+        prior = dict(state="ordered", phase="inside", retained="both")
+        pending = dict(state="pending", phase=None, retained=None)
+        side = dict(wait="below", xruns="rise", return_wake=dict(driver_to_callback="below", follower="unavailable"))
+        a, b = dict(side, prior_activation=prior), dict(side, prior_activation=pending)
+        row = dict(system=a, microphone=b, same_ticks=True, mix_positions=dict(worker=9), worker_distances=dict(far=9))
+        item = dict(system="rise", microphone="rise", distance="far", frames=9)
+        def read():
+            return distance_xruns(dict(compact_shared=[row], compact_skips=dict(xrun_distances=[item])),
+                                  dict(far=dict(system=0, microphone=0, shared=9)))
+        result = read()
+        for key in ("system_prior_ordered", "system_prior_phase_inside", "system_retained_both",
+                    "microphone_prior_pending", "wake_unconfirmed_execution"):
+            self.assertEqual(result["far_"+key], 9)
+        for bad in (None, dict(prior, state="invalid"), dict(prior, phase=None),
+                    dict(prior, retained=None), dict(prior, state="unknown"), dict(pending, retained="none")):
+            b["prior_activation"] = bad
+            with self.assertRaises(ValueError):
+                read()
+        b["prior_activation"] = dict(prior, state="overlap")
+        b["return_wake"] = dict(driver_to_callback="no_callback", follower=None)
+        with self.assertRaises(ValueError):
+            read()
+        b["prior_activation"]["phase"] = None
+        self.assertEqual(read()["far_microphone_prior_phase_unmeasured"], 9)
+        del a["prior_activation"]
+        with self.assertRaises(ValueError):
+            read()
+        del b["prior_activation"]
+        self.assertEqual(read()["far_system_prior_legacy"], 9)
+
     def test_shared_waits_reject_swapped_endpoint_pairs_even_with_identical_totals(self):
         from capture_slice_report import distance_xruns
         from copy import deepcopy
