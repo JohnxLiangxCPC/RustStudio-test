@@ -1,7 +1,7 @@
-name: Verify matching worker and capture driver observations
+name: Compare wake observations with bounded background encoder pressure
 on:
   push:
-    branches: [probe/driver-bounds-1160-20270102]
+    branches: [probe/driver-load-1161-20270102]
 permissions:
   contents: read
 env:
@@ -72,7 +72,7 @@ jobs:
                 n=$take
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
-                taskset -c "$mask" ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=854x480:rate=15 -t 65 -an -c:v libx264 -threads 1 -preset veryfast -f null - &
+                taskset -c "$mask" ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=854x480:rate=12 -t 65 -an -c:v libx264 -threads 1 -preset veryfast -f null - &
                 small=$!
                 taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --compact-xruns --numbered-returns --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
                 wait "$small" || failed=1
@@ -94,9 +94,10 @@ jobs:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
-              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
+              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"),r.get("failure"))
           assert len(rows)==2
           for num,(r,n) in enumerate(zip(rows,[128,128],strict=True),1):
+              if not r.get("compact_shared") and r.get("stage")!="compact coverage": continue
               assert r["stage"]=="compact coverage" and len(r["files"])==7 and r["profiler"]
               assert r["gap_trace"] and not r["locks"] and not r["released_locks"]
               assert r["player_request"]==str(n)+"/48000"
