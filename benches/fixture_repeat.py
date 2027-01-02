@@ -1,6 +1,6 @@
 """Count real mixer losses and source skips around repeated 128-frame driver clocks."""
 from fixture_admission import labels, review, skips
-from fixture_cadence import PACKET, TRACKS
+from fixture_cadence import PACKET, RATE, TRACKS
 from fixture_windows import regions
 from full_hd_empty_schedule import bounds
 from full_hd_repeat_report import audit

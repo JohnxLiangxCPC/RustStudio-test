@@ -1,7 +1,7 @@
-name: Compare labelled mixer loss during controlled private server holds
+name: Validate both pause clocks using the recording sample rate
 on:
   push:
-    branches: [probe/known-stop-coverage-962-20270102]
+    branches: [probe/rate-checked-stop-963-20270102]
 permissions:
   contents: read
 env:
