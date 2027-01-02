@@ -1,6 +1,7 @@
 """Compare raw silent deliveries with the private graph around the scheduled rejoin."""
 import re
 
+from clock_rejections import rejected
 from fixture_cadence import TRACKS, PACKET
 from full_hd_schedule import interval, ROUNDING_NS
 from numbered_route import ROLES
@@ -12,12 +13,27 @@ BEFORE = 100_000_000
 AFTER = 200_000_000
 
 
-def deliveries(text, target, *, window=None):
+def deliveries(text, target, *, window=None, sizes=None):
     """The window selects driver stamps, independently of mix position and admission."""
     start, stop = window or (target-BEFORE, target+AFTER)
     rows = []
     for name in TRACKS:
-        for p, raw in zero_packets(text, name).items():
+        packets = zero_packets(text, name)
+        if packets and sizes is not None:
+            refused, tail = rejected(text, name, sizes[name])
+            if tail["omitted"]:
+                raise ValueError("incomplete rejoin admission trace")
+            for p, raw in packets.items():
+                decision = "rejected" if p in refused else "accepted"
+                if p >= sizes[name]["packets"] or raw["clock"] not in (None, decision):
+                    raise ValueError("conflicting rejoin clock decision")
+                if p in refused:
+                    row, cycle = refused[p]
+                    if (cycle != raw["cycle"] or row["start"] != raw["start"]
+                            or row["frames"] != raw["frames"]):
+                        raise ValueError("conflicting rejoin packet identity")
+                raw["clock"] = decision
+        for p, raw in packets.items():
             end = raw["cycle"]
             if not ticks(start) <= end < ticks(stop):
                 continue
@@ -34,12 +50,12 @@ def deliveries(text, target, *, window=None):
     return rows
 
 
-def capture(records, graph, text, target, timeline, *, window=None):
+def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
     """Only use observations with stable identities and exact delivery endpoints."""
     start, stop = window or (target-BEFORE, target+AFTER)
     if not 0 < start < target < stop:
         raise ValueError("invalid rejoin observation interval")
-    events = deliveries(text, target, window=(start, stop))
+    events = deliveries(text, target, window=(start, stop), sizes=sizes)
     pairs = [pair for pair, _ in events]
     # Guard the short window but never extrapolate past the worker samples.
     guard = 25_000_000 if window is None else 0

@@ -819,8 +819,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         records = json.load(raw)
         if rejoin_target is not None:
             from fixture_link_cycles import capture as link_cycles
-            report["rejoin"]["cycles"] = link_cycles(records, graph, text, rejoin_target, paired["timeline"])
-            report["rejoin"]["workers"] = link_cycles(records, graph, text, rejoin_target, paired["timeline"],
+            args = records, graph, text, rejoin_target, paired["timeline"]
+            report["rejoin"]["cycles"] = link_cycles(*args, sizes=report["input_sizes"])
+            report["rejoin"]["workers"] = link_cycles(*args, sizes=report["input_sizes"],
                                                       window=(points[0][1], points[1][0]))
         numbered = report.get("numbered_returns", {})
         if "channels" in numbered:

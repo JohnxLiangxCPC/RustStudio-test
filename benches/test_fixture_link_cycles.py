@@ -72,6 +72,23 @@ class LinkCycles(TestCase):
         with self.assertRaises(ValueError):
             example(window=(TARGET, TARGET+100))
 
+    def test_legacy_clock_from_complete_inventory(self):
+        from test_numbered_zero_reads import SIZES
+        log = LOG.replace(", clock accepted", "")
+        sizes = dict(system=SIZES)
+        self.assertEqual(deliveries(log, TARGET, sizes=sizes)[0][1]["clock"], "accepted")
+        log = log.replace("rejected 0", "rejected 1").replace("0 retained, 0 omitted, 0 omitted frames",
+            "1 retained, 0 omitted, 0 omitted frames\nsystem clock rejection: packet 3 starts 384 for 128 frames, "
+            "cycle 6144, steps start 128 cycle 128, reasons none, empty none")
+        sizes = dict(system=dict(SIZES, rejected_frames=128))
+        self.assertEqual(deliveries(log, TARGET, sizes=sizes)[0][1]["clock"], "rejected")
+        with self.assertRaisesRegex(ValueError, "identity"):
+            deliveries(log.replace("6144, steps", "6145, steps"), TARGET, sizes=sizes)
+        with self.assertRaisesRegex(ValueError, "decision"):
+            deliveries(log.replace("channels 3", "channels 3, clock accepted"), TARGET, sizes=sizes)
+        with self.assertRaises(ValueError):
+            deliveries(log.replace("1 retained, 0 omitted,", "1 retained, 1 omitted,"), TARGET, sizes=sizes)
+
     def test_window_and_incomplete_evidence(self):
         self.assertEqual(len(deliveries(LOG.replace("cycle 6144", "cycle 1200"), TARGET)), 1)
         self.assertFalse(deliveries(LOG.replace("cycle 6144", "cycle 15600"), TARGET))

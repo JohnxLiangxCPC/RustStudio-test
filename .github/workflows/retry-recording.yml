@@ -1,7 +1,7 @@
-name: Verify worker wait bounds and playback counters outside rejoin
+name: Cross-check timing with complete recorder admission traces
 on:
   push:
-    branches: [probe/silence-workers-984-20270102]
+    branches: [probe/clock-inventory-985-20270102]
 permissions:
   contents: read
 env:
