@@ -1,10 +1,50 @@
 """Relate repeated profiler clocks to recorder boundaries without repairing the timeline."""
+from bisect import bisect_left, bisect_right
 from collections import Counter
 
 from pipewire_cycles import ticks
 
 WINDOW_LIMIT = 64
 STEP_LIMIT = 12
+
+
+def gap_brackets(rows, lower, upper, names, pairs, bounds):
+    """Bound each gap with the nearest strictly outside unique 48 kHz readings."""
+    # Caller has validated original order, node IDs and both monotone counters.
+    stamps = [ticks(r[0]) for r in rows]
+    counts = Counter(stamps)
+    left, right = ticks(lower), ticks(upper)
+    unique = [t for t in stamps if left < t < right and counts[t] == 1]
+
+    def bracket(node, start, stop, bound):
+        if bound is None:
+            return None
+        i, j = bisect_left(unique, start), bisect_right(unique, stop)
+        if not i or j == len(unique):
+            return None
+        before, after = unique[i-1], unique[j]
+        a, b = bisect_left(stamps, start), bisect_right(stamps, start)-1
+        c, d = bisect_left(stamps, stop), bisect_right(stamps, stop)-1
+        if not left < start < stop < right or not a <= b < c <= d:
+            raise ValueError("missing gap endpoint observations")
+
+        def counter(index):
+            return rows[index][3][node][1]
+
+        if bound != dict(minimum=counter(c)-counter(b), maximum=counter(d)-counter(a),
+                         observations=[b-a+1, d-c+1]):
+            raise ValueError("gap bracket disagrees with endpoint bounds")
+        lo, hi = bisect_left(stamps, before), bisect_left(stamps, after)
+        # The two endpoint spreads cannot be assigned to individual cycles.
+        # Keep the intervals disjoint. Overlapping brackets must not be summed.
+        return dict(before_ticks=start-before, after_ticks=after-stop,
+                    before=counter(a)-counter(lo), start_spread=counter(b)-counter(a),
+                    inside=counter(c)-counter(b), stop_spread=counter(d)-counter(c),
+                    after=counter(hi)-counter(d), total=counter(hi)-counter(lo))
+
+    return {name: [bracket(node, start, stop, bound)
+                   for (start, stop), bound in zip(pairs[name], bounds[name], strict=True)]
+            for name, node in names.items()}
 
 
 def _step(a, b):

@@ -480,8 +480,10 @@ def unaligned_xruns(records, lower, upper, *, gap_pairs=None, packets=None):
                   xruns=totals, repeat_windows=dict(count=windows, edges=edges, span_ns=span, xruns=enclosed),
                   outside_xruns={key: totals[key]-enclosed[key] for key in names})
     if gap_pairs is not None:
+        from repeat_clocks import gap_brackets
         result["gap_bounds"] = {key: _gap_counter_bounds(rows, lower, upper, gap_pairs[key], node)
                                 for key, node in names.items()}
+        result["gap_brackets"] = gap_brackets(rows, lower, upper, names, gap_pairs, result["gap_bounds"])
     if packets is not None:
         result["repeat_details"] = repeat_details(records, lower, upper, indices, rows, names, gap_pairs, packets)
         result["omitted_windows"] = windows - len(indices)

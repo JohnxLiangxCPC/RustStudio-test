@@ -22,6 +22,40 @@ class RepeatClocks(unittest.TestCase):
         packets = dict(system=dict(gaps=gaps), microphone=dict(gaps=[]))
         return unaligned_xruns(records, lower, end, gap_pairs=clocks, packets=packets)
 
+    def test_outer_controls_skip_repeated_and_rounded_ticks_on_both_sides(self):
+        from worker_trace_pair import NODES, _counter_rows
+        from repeat_clocks import gap_brackets
+        records = []
+        for i, ns in enumerate([1, 5, 5.000001, 10, 10, 20, 30, 30, 35, 35, 40]):
+            block = cycle(i, (i, int(i >= 7)))
+            block[1]["nsec"] = round(ns*10**6)
+            records.extend(block)
+        pairs = dict(system=[(480, 1440), (48, 480), (1440, 1920), (481, 1440)],
+                     microphone=[(480, 1440)])
+        data = unaligned_xruns(records, 0, 41000000, gap_pairs=pairs)
+        system = data["gap_brackets"]["system"]
+        self.assertEqual(system[0], dict(before_ticks=432, after_ticks=480, before=3, start_spread=1,
+                                         inside=2, stop_spread=1, after=3, total=10))
+        self.assertEqual(system[1:], [None]*3)
+        mic, = data["gap_brackets"]["microphone"]
+        self.assertEqual((mic["inside"], mic["stop_spread"], mic["total"]), (0, 1, 1))
+        rows = _counter_rows(records, 0, 41000000, allow_equal=True)
+        data["gap_bounds"]["system"][0]["minimum"] += 1
+        with self.assertRaisesRegex(ValueError, "endpoint bounds"):
+            gap_brackets(rows, 0, 41000000, dict(system=NODES[0]), pairs, data["gap_bounds"])
+
+    def test_brackets_do_not_reuse_ticks_touching_either_sample_edge(self):
+        for start, end in ((0.000001, 50), (1, 49.999999)):
+            records = []
+            for i, ms in enumerate([start, 10, 30, 30, 40, end]):
+                block = cycle(i, (0, 0))
+                block[1]["nsec"] = round(ms*10**6)
+                records.extend(block)
+            report = unaligned_xruns(records, 0, 50000000,
+                                      gap_pairs=dict(system=[(480, 1920)], microphone=[]))
+            self.assertIsNotNone(report["gap_bounds"]["system"][0])
+            self.assertEqual(report["gap_brackets"]["system"], [None])
+
     def test_exact_endpoints_do_not_assign_an_xrun_to_a_repeated_cycle(self):
         report = self.check([1, 10, 30, 30, 30, 40, 50])
         window, = report["repeat_details"]
