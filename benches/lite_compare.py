@@ -79,6 +79,35 @@ def worker_readings(text, scope):
     return rows
 
 
+def first_comparisons(text, packets, counts):
+    """Check route, take order and one packet of stereo frames per first comparison."""
+    rows = [s for s in text.splitlines() if s.startswith("Lite first repeat")]
+    if not rows:
+        return None
+    if len(rows) != 4 or len(packets) != 4 or counts is None:
+        raise ValueError("incomplete first repeat comparisons")
+    result = []
+    names = ["System audio", "Microphone"]*2
+    for row, name, count, bounds in zip(rows, names, counts, packets, strict=True):
+        prefix = f"Lite first repeat {name} "
+        if not row.startswith(prefix):
+            raise ValueError("first repeat comparison out of order")
+        if not count:
+            if row != prefix+"none":
+                raise ValueError("first comparison without a measured repeat")
+            result.append(None)
+            continue
+        values = re.fullmatch(r"(\d{1,20}) (\d{1,20}) (\d{1,20})", row[len(prefix):])
+        if not values:
+            raise ValueError("invalid first comparison")
+        frames = list(map(int, values.groups()))
+        low, high = map(int, bounds)
+        if not max(97, low) <= sum(frames) <= min(9600, high):
+            raise ValueError("first comparison outside saved packet sizes")
+        result.append(dict(zip(("equal", "different", "unavailable"), frames, strict=True)))
+    return result
+
+
 def repeat_counts(text, lines):
     """Check the extra comparison rows against both snapshots in capture order."""
     raw = re.findall(r"^Lite saved repeats(.*)$", text, re.M)
@@ -122,6 +151,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     # Earlier clipboard reports have only the union and per-input changes.
     shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
     repeats = repeat_counts(text, lines)
+    comparisons = first_comparisons(text, packets, repeats)
     # The two standalone reports are captured in save order. A temporary
     # length on one input must never migrate to its peer or to the next take.
     reports = text.split("Lite length report end\n")
@@ -235,6 +265,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
         if repeats is not None:
             outputs[-1]["rejected_repeats"] = repeats[2*index:2*index+2]
+        if comparisons is not None:
+            outputs[-1]["first_repeats"] = comparisons[2*index:2*index+2]
         if any(timings):
             outputs[-1]["worker"] = timings[index]
         if any(recorded):

@@ -204,10 +204,24 @@ pub(super) fn check(
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));
         assert!(rates.next().is_none());
-        for input in app.recorder.saved_inputs.as_ref().unwrap() {
+        let saved = app.recorder.saved_inputs.as_ref().unwrap();
+        for (input, name) in saved.iter().zip(["System audio", "Microphone"]) {
             let timing = input.timing.unwrap();
             let sizes = timing.packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
+            let prefix = format!("First rejected repeat  ·  {name}  ·  ");
+            let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
+            if let Some(first) = timing.dequeue.and_then(|t| t.first_repeat) {
+                let expected = format!("Compared with buffered audio at rejection  ·  {first}");
+                assert_eq!(rows.next(), Some(expected.as_str()));
+                println!(
+                    "Lite first repeat {name} {} {} {}",
+                    first.equal, first.different, first.unavailable
+                );
+            } else {
+                println!("Lite first repeat {name} none");
+            }
+            assert!(rows.next().is_none());
             if let Some(t) = timing.dequeue {
                 println!(
                     "Lite saved repeats {} {} {}",

@@ -293,6 +293,19 @@ class CompareSaved(unittest.TestCase):
         a, b = check(text, ["a", "b"], self.inspect)
         self.assertEqual(a["rejected_repeats"], [0, 1])
         self.assertEqual(b["rejected_repeats"], [None, 0])
+        self.assertNotIn("first_repeats", a)
+        system = "Lite first repeat System audio none\n"
+        mic = "Lite first repeat Microphone 9 500 3\n"
+        clean = "Lite first repeat Microphone none\n"
+        reports = system+mic+system+clean
+        first, second = check(text+reports, ["a", "b"], self.inspect)
+        self.assertEqual(first["first_repeats"], [None, dict(equal=9, different=500, unavailable=3)])
+        self.assertEqual(second["first_repeats"], [None, None])
+        for bad in (reports+clean, system+mic, mic+system+system+clean, system+clean+system+mic,
+                    reports.replace("500", "501"), reports.replace("9 500", "-1 510"),
+                    reports.replace("System audio none", "System audio 0 128 0")):
+            with self.subTest(comparisons=bad), self.assertRaises(ValueError):
+                check(text+bad, ["a", "b"], self.inspect)
         self.assertEqual(b["holes"], [0, 0, 0])
         for bad in (text.replace(row, ""), text+row, text.replace("Previous 1", "Previous 2"),
                     text.replace("6 2 1", "6 0 1"), text.replace("6 2 1", "2 1 1"),

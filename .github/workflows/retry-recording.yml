@@ -1,7 +1,7 @@
-name: Check the first comparison formatting and probe readback
+name: Check first repeat comparisons across two untraced Lite saves
 on:
   push:
-    branches: [probe/summary-format-1168-20270102]
+    branches: [probe/untraced-repeats-1169-20270102]
 permissions:
   contents: read
 env:
@@ -12,41 +12,111 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Install Linux development libraries
+        timeout-minutes: 6
         shell: bash
         run: |
-          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs
-          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered/runs.rs
-          cd benches
-          python3 -B -m unittest test_lite_gap_markers test_compact_audio test_compact_source test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
+          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
+            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Review changed Rust blocks in the reduced snapshot
-        if: always()
+      - name: Check packet and lock reports
+        shell: bash
+        working-directory: benches
+        run: |
+          set -o pipefail
+          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Create a repeat only on the selected route without a trace
         run: |
           python3 - <<'PY'
-          import subprocess as sp,difflib,pathlib
-          for name in ("apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/control.rs","apps/desktop/src/audio_report.rs"):
-              before=pathlib.Path(name).read_text().splitlines()
-              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
-              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
-                  if tag=="equal":continue
-                  if any(x in "\n".join(before[max(0,i-2):j+2]) for x in ("RepeatComparison","first_repeat","first rejected repeat","First rejected repeat","counts.left_differs","read_first","identical,")):
-                      print("::error::",name,i,repr(after[k:l])[:400])
-                      raise SystemExit(1)
+          from pathlib import Path
+          p=Path("apps/studio-cli/src/audio_probe.rs")
+          s=p.read_text()
+          marker="            // Only the first packet per input may start a new sequence."
+          assert s.count(marker)==1
+          s=s.replace(marker, """            let mut packet=packet;
+                      if !self.levels.control.waiting() && self.stats[i].stamps.packets==24 {
+                          assert!(!self.levels.control.trace_recording_gaps());
+                          assert!(self.stats[i].dispatch.rejected.is_none());
+                          let n=packet.samples.len();
+                          if (i==0 && n==128) || (i==1 && n==512) {
+                              packet.first_sample+=n as u64;
+                          }
+                      }
+          """+marker)
+          p.write_text(s)
           PY
+      - name: Build Lite with release optimizations
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- fixed_packet_lengths_exclude
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
+
+          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Compare decoded Lite saves with the measured packet periods
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm -i \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          import traceback
+          from lite_compare import run
+          import os
+          errors=0
+          for n,next_n in ((512,128),(128,512)):
+              try:
+                  row=run(Path("/lite"),Path("/portal"),n,repeat_period=next_n,uninterrupted=True)
+                  result=[]
+                  for t,size in zip(row["takes"],[n,next_n],strict=True):
+                      d=t["decoded"]
+                      assert t["packets"]==[str(size)]*2
+                      target=0 if size==128 else 1
+                      assert t["rejected_repeats"][target]>=1
+                      assert sum(t["first_repeats"][target].values())==size
+                      result.append([size,d["pictures"],d["segments"],t["holes"],t["rejected_repeats"],t["first_repeats"]])
+                  print("::notice::case",n,next_n,json.dumps(result),flush=True)
+              except Exception as exc:
+                  errors+=1
+                  print("::error::case",n,next_n,type(exc).__name__,str(exc)[:160],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" || failed=1
+          if test "$failed" -ne 0; then
+            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+            exit 1
+          fi
