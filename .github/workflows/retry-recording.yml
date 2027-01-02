@@ -1,7 +1,7 @@
-name: Recheck first repeat comparison on readback without requiring a trace
+name: Check untraced first repeat counts on a consistent pair of inputs
 on:
   push:
-    branches: [probe/first-summary-1166-20270102]
+    branches: [probe/first-readback-1167-20270102]
 permissions:
   contents: read
 env:

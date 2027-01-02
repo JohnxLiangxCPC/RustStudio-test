@@ -304,19 +304,18 @@ class DevicePacketReview(unittest.TestCase):
 
     def test_first_repeat_survives_review_without_a_trace(self):
         from probe_packets import attach_packets
-        base = self.sample()
+        base = self.sample(self.system.splitlines()[0]+"\n"+self.mic.splitlines()[0]+"\n")
         track = base["system"]
         track["timestamp_gaps"] = 1
         track["coverage"]["accepted"] -= 704
         track["coverage"]["measured"] -= RATE
         track["coverage"]["pending"] += RATE-704
         track["clock"].update(windows=3599, input_frames=HOUR-RATE, elapsed_ticks=HOUR-RATE)
-        track.pop("rejected_positions", None)
         original = self.system.splitlines()[0].replace("172800608", "172799904")+"\n"
         count = "system rejected repeated starts immediately after one-packet gaps: 1\n"
         line = "system first rejected repeat vs buffered audio: 8 identical, 110 different, 10 unavailable stereo frames\n"
         attach_packets(track, original+count+line, "system", 360002, 1, False)
-        saved = review(base, "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]
+        saved = review(json.loads(json.dumps(base)), "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]
         self.assertEqual(saved, dict(reported=1, first=dict(equal=8, different=110, unavailable=10)))
         traced = self.system.replace("172800608", "172799904")
         with self.assertRaisesRegex(ValueError, "exceeds all rejection"):
