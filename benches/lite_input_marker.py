@@ -43,6 +43,38 @@ def original_marker(text, submitted, frames, separate, continuous):
                 differences=len(changes), examples=changes[:6])
 
 
+def marker_evidence(text, submitted, frames, separate, continuous, offset, channel):
+    """Locate a 440 Hz hit on the same channel and window at every available stage."""
+    if (not 0 <= offset <= frames-SHORT or not frames <= submitted <= 60*48000
+            or len(separate) != len(continuous) or len(separate) < 2*(LEAD_IN+frames)):
+        raise ValueError("invalid marker comparison window")
+    side = ("left", "right").index(channel)
+    masks, activity = read_trace(text, submitted)
+    result = dict(frame=offset, channel=channel, input=None, limited=None, activity=None)
+    # The extra window ending at a cut may straddle two native windows.
+    # Never substitute either neighboring mask for an exact observation.
+    if offset % SHORT == 0:
+        start = 2*(offset//SHORT)
+        result["input"], result["limited"] = (
+            not (int(c, 16) & (4 << side)) for c in masks[start:start+2])
+        result["activity"] = activity[start:start+2]
+    for label, pcm in (("mp4", separate), ("aac", continuous)):
+        result[label] = tone_level(tone_window(pcm, offset, side), ORIGINAL_MIC) >= MARKER_LIMIT
+    if result["input"] is None:
+        stage = "unaligned"
+    elif result["input"]:
+        stage = "input"
+    elif result["limited"]:
+        stage = "limited"
+    elif result["mp4"] and result["aac"]:
+        stage = "both_decodes"
+    elif result["mp4"] or result["aac"]:
+        stage = "mp4_only" if result["mp4"] else "aac_only"
+    else:
+        stage = "none"
+    return dict(result, observed=stage)
+
+
 def check_input(measured, first):
     if first:
         if not all(measured["input"]):

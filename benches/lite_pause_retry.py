@@ -606,7 +606,7 @@ def review(row, text, first, saved, inspect):
                     result["players"] = players(path, segments, counts, continuous, marker)
                 separate = edited_window_pcm(separate, continuous, length)
             if row.get("input_marker"):
-                from lite_input_marker import check_input, original_marker
+                from lite_input_marker import check_input, marker_evidence, original_marker
                 measured = original_marker(first_report if failed else retry_report, count*1600, length,
                                            separate, continuous)
                 result["original_440"] = measured
@@ -622,6 +622,9 @@ def review(row, text, first, saved, inspect):
                     pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel,
                                          system_hz=system_hz, edited=edited)
                     if "original_440" in result:
+                        if not failed:
+                            pair["original_440_window"] = marker_evidence(
+                                retry_report, count*1600, length, separate, continuous, error.offset, error.channel)
                         error.add_note("Original marker "+json.dumps(result["original_440"], separators=(",", ":")))
                     error.add_note(f"Paired marker ({label}) {json.dumps(pair, separators=(',', ':'))}")
                     raise

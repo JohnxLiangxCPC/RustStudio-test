@@ -46,6 +46,38 @@ class InputMarker(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected 440"):
             check_input(dict(input=[0, 1]), False)
 
+    def test_exact_window_distinguishes_input_mixer_and_decode_only_hits(self):
+        from lite_input_marker import marker_evidence
+        quiet, right = signal([0]*3), signal([0, 2, 0])
+
+        def evidence(mask, mp4, aac, offset=SHORT):
+            return marker_evidence(trace("cc"+mask+"cc"), 1440, 1440, mp4, aac, offset, "right")
+
+        self.assertEqual(evidence("44", right, right)["observed"], "input")
+        self.assertEqual(evidence("c4", right, right)["observed"], "limited")
+        self.assertEqual(evidence("88", quiet, quiet)["observed"], "none")
+        self.assertEqual(evidence("cc", right, right)["observed"], "both_decodes")
+        self.assertEqual(evidence("cc", right, quiet)["observed"], "mp4_only")
+        self.assertEqual(evidence("cc", quiet, right)["observed"], "aac_only")
+        cut = marker_evidence(trace("000000"), 1440, 1439, quiet, right, 959, "right")
+        self.assertEqual(cut["observed"], "unaligned")
+        for key in ("input", "limited", "activity"):
+            self.assertIsNone(cut[key])
+        with self.assertRaises(ValueError):
+            evidence("cc", right, right, 961)
+
+    def test_system_transition_already_visible_after_mixing_still_fails(self):
+        from lite_input_marker import marker_evidence
+        from test_lite_marker_context import example
+        from recording_content import ALTERNATE_MIC, MarkerExcess, stereo_windows
+        pcm = example(True)
+        with self.assertRaises(MarkerExcess) as hit:
+            stereo_windows(pcm, [SHORT], microphone_marker=ALTERNATE_MIC)
+        text = trace("ccc8cc").replace("SGSGSG", "SSGSSS")
+        detail = marker_evidence(text, 1440, 1440, pcm, pcm, hit.exception.offset, hit.exception.channel)
+        self.assertEqual(detail, dict(frame=SHORT, channel="left", observed="limited", activity="GS",
+                                      input=False, limited=True, mp4=True, aac=True))
+
     def test_invalid_or_repeated_reports_and_misaligned_lengths(self):
         pcm = signal([])
         good = trace("cccccc")
