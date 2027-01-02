@@ -14,7 +14,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
 use studio_platform::linux::audio::{
-    DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, NativePollTiming, Packet,
+    DispatchKey, DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, NativePollTiming,
+    Packet,
 };
 
 const MAX_GAPS: usize = 64;
@@ -183,6 +184,7 @@ struct Interval {
     first_missing: u64,
     missing: u64,
     dispatch: [Instant; 2],
+    history_keys: Option<[DispatchKey; 2]>,
     prior_delivery: Instant,
     prior: Handoff,
     next: Handoff,
@@ -1308,6 +1310,10 @@ impl Stats {
                     .and_then(|(next, prev)| next.worker_cpu_since(prev)),
                 native_poll: poll,
                 dispatch: [prior.dispatch, current.dispatch],
+                history_keys: prior
+                    .scheduler
+                    .zip(current.scheduler)
+                    .map(|(a, b)| [a.history_key(), b.history_key()]),
                 prior_delivery: prior.delivered,
                 prior: prior.handoff(),
                 next: current.handoff(),
@@ -1817,6 +1823,16 @@ impl Stats {
                     interval.after,
                     &anchor,
                 )?;
+                // Report only existing samples. The two inputs share one native worker.
+                write!(out, "{name} worker iteration: {index} ")?;
+                if let (Some([prior, current]), Some(poll)) =
+                    (interval.history_keys, interval.native_poll)
+                    && let Some([a, b]) = current.poll_span(prior, poll.intervening_polls)
+                {
+                    writeln!(out, "{a} to {b}, request {} ms", poll.poll_request_ms)?;
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
                 write_wait_cycle(out, name, index, interval, &anchor)?;
                 #[cfg(feature = "linux-wait-trace")]
                 if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)

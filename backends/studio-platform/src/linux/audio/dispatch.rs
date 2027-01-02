@@ -133,6 +133,18 @@ pub struct DispatchKey {
     at: Instant,
 }
 
+impl DispatchKey {
+    /// One-based traced iterations on the same worker since its last reset.
+    /// Never compare numbers across recordings or across timeline resets.
+    pub fn poll_span(self, prior: Self, intervening: u64) -> Option<[u64; 2]> {
+        if prior.poll_number == 0 || self.poll_number == u64::MAX || self.at <= prior.at {
+            return None;
+        }
+        let step = self.poll_number.checked_sub(prior.poll_number)?;
+        (step.checked_sub(1)? == intervening).then_some([prior.poll_number, self.poll_number])
+    }
+}
+
 /// Disjoint wall times outside polls, from the previous packet dispatch to
 /// the start of the final poll.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -4563,6 +4575,24 @@ fn intermediate_time_excludes_endpoint_polls_and_caps_impossible_totals() {
     for invalid in [499, 509, 591, u64::MAX] {
         assert_eq!(timing(43, invalid), None);
     }
+}
+
+#[test]
+fn poll_span_requires_ordered_unsaturated_iterations_and_exact_intervening_count() {
+    let start = Instant::now();
+    let key = |poll_number, us| DispatchKey {
+        poll_number,
+        at: start + Duration::from_micros(us),
+    };
+    let previous = key(7, 2);
+    assert_eq!(key(8, 3).poll_span(previous, 0), Some([7, 8]));
+    assert_eq!(key(10, 3).poll_span(previous, 2), Some([7, 10]));
+    assert_eq!(key(10, 3).poll_span(previous, 1), None);
+    assert_eq!(key(8, 2).poll_span(previous, 0), None);
+    assert_eq!(key(7, 3).poll_span(previous, 0), None);
+    assert_eq!(key(1, 3).poll_span(previous, u64::MAX), None);
+    assert_eq!(key(1, 3).poll_span(key(0, 1), 0), None);
+    assert_eq!(key(u64::MAX, 3).poll_span(key(u64::MAX - 1, 2), 0), None);
 }
 
 #[test]
