@@ -155,7 +155,20 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -
         assert_eq!(fs::read_dir(&app.folder).unwrap().count(), 2);
         let failure = app.recorder.previous_failure.as_ref().unwrap();
         assert_eq!(failure.message, archived);
+        // The earlier failure is above the idle preview in a small window.
+        for _ in 0..12 {
+            let (frame, _) = draw(ctx, app, None, false);
+            if frame.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.text() == "Select source"
+                        && s.clip_rect.contains_rect(t.visual_bounding_rect()))
+            }) {
+                break;
+            }
+            retry::scroll_report(ctx, app, -0.1);
+        }
         retry::click_text(ctx, app, "Select source");
+        retry::scroll_report(ctx, app, 1.0);
         println!("Lite retry preview cancelled before recording");
     }
     assert!(app.recorder.control().unwrap().waiting());

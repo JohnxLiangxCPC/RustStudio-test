@@ -912,13 +912,18 @@ impl Desktop {
                     .max_height(body_height)
                     .auto_shrink([false, false]);
                 let failed = matches!(self.recorder.result, Some(Err(_)));
-                if failed && !self.failure_visible {
+                if (failed && !self.failure_visible)
+                    || (self.unseen_result && self.recorder.previous_failure.is_some())
+                {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
                 self.failure_visible = failed;
                 scroll.show(ui, |ui| {
                     self.failure_panel(ui);
-                    self.previous_failure(ui);
+                    let active = self.recorder.control().is_some();
+                    if !active {
+                        self.previous_failure(ui);
+                    }
                     ui.horizontal_top(|ui| {
                         let width = ui.available_width();
                         ui.allocate_ui_with_layout(
@@ -946,6 +951,9 @@ impl Desktop {
                             },
                         );
                     });
+                    if active {
+                        self.previous_failure(ui);
+                    }
                     if let Some(Ok(message)) = &self.recorder.result {
                         ui.add_space(8.0);
                         ui.label(RichText::new(message).color(MINT));
