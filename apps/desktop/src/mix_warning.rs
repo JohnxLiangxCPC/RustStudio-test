@@ -1,5 +1,14 @@
-//! Offer a proportional reduction when two enabled inputs overload the mix.
+//! Warn about disabled inputs and offer a proportional reduction for clipping.
 use super::{CORAL, RichText, Ui, egui};
+
+pub(super) fn silent(ui: &mut Ui, action: super::RecordingAction) {
+    let message = match action {
+        super::RecordingAction::Start => "Both inputs are off. Recording will start without sound.",
+        super::RecordingAction::Stop => "Both inputs are off. Recording without sound.",
+    };
+    ui.add(egui::Label::new(RichText::new(message).color(super::AMBER).size(12.0)).wrap())
+        .on_hover_text("For sound, clear Mute and raise the volume on at least one input. Capture permissions still apply.");
+}
 
 fn reduced([system, mic]: [u8; 2]) -> Option<[u8; 2]> {
     let total = u16::from(system) + u16::from(mic);
@@ -12,7 +21,7 @@ fn reduced([system, mic]: [u8; 2]) -> Option<[u8; 2]> {
 }
 
 pub(super) fn show(ui: &mut Ui, clipped: bool, stopping: bool, gains: [u8; 2]) -> Option<[u8; 2]> {
-    if !clipped || stopping {
+    if !clipped || stopping || gains == [0, 0] {
         return None;
     }
     ui.add(egui::Label::new(
@@ -24,6 +33,73 @@ pub(super) fn show(ui: &mut Ui, clipped: bool, stopping: bool, gains: [u8; 2]) -
         .on_hover_text("Scale both volumes to a combined 100%, keeping their balance to the nearest percentage point. Only future audio changes.")
         .clicked()
         .then_some([system, mic])
+}
+
+#[test]
+fn silent_mix_warns_without_changing_volume_or_blocking_f9() {
+    use super::{Desktop, Key, MINT, draw};
+    use std::time::{Duration, Instant};
+
+    let ctx = egui::Context::default();
+    let mut app = Desktop::new(false);
+    let (release, wait) = std::sync::mpsc::channel();
+    app.recorder.launch("test".into(), [100; 2], move |_| {
+        let _ = wait.recv();
+        Ok(studio_recorder::Outcome::Cancelled)
+    });
+    let signal = app.recorder.control().unwrap().clone();
+    let warning = |app: &mut Desktop, key| {
+        let output = draw(&ctx, app, key, false).0;
+        output.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Both inputs are off.") => {
+                assert!(item.clip_rect.contains_rect(t.visual_bounding_rect()));
+                Some(t.galley.text().to_owned())
+            }
+            _ => None,
+        })
+    };
+    app.muted = [true; 2];
+    assert!(warning(&mut app, None).is_none());
+    app.texture = Some(ctx.load_texture(
+        "frame",
+        egui::ColorImage::filled([1, 1], MINT),
+        Default::default(),
+    ));
+    app.poll.expect(false, Instant::now() + Duration::from_millis(100));
+    let preview = "Both inputs are off. Recording will start without sound.";
+    for (volume, muted) in [
+        ([85, 95], [true, true]),
+        ([0, 0], [false, false]),
+        ([0, 95], [false, true]),
+        ([85, 0], [true, false]),
+    ] {
+        app.volume = volume;
+        app.muted = muted;
+        assert_eq!(warning(&mut app, None).as_deref(), Some(preview));
+        assert_eq!((app.volume, app.muted), (volume, muted));
+    }
+    app.volume[1] = 1;
+    assert!(warning(&mut app, None).is_none());
+    app.volume[1] = 0;
+    assert!(signal.waiting());
+    warning(&mut app, Some(Key::F9));
+    assert!(!signal.waiting());
+    assert_eq!(
+        warning(&mut app, None).as_deref(),
+        Some("Both inputs are off. Recording without sound.")
+    );
+    app.muted[0] = false;
+    assert!(warning(&mut app, None).is_none());
+    app.muted[0] = true;
+    app.recorder.stop();
+    release.send(()).unwrap();
+    assert!(warning(&mut app, None).is_none());
+    let start = Instant::now();
+    while app.recorder.control().is_some() {
+        app.update_session(&ctx);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+    assert!(warning(&mut app, None).is_none());
 }
 
 #[test]

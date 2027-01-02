@@ -656,6 +656,12 @@ impl Desktop {
                         ui.add_space(9.0);
                     });
                 }
+                if self.gains() == [0, 0]
+                    && let Some(action) = self.recording_action()
+                    && self.recorder.control().is_some_and(|s| !s.stop_requested())
+                {
+                    mix_warning::silent(ui, action);
+                }
                 #[cfg(any(windows, all(target_os = "linux", feature = "linux-recording"), all(target_os = "macos", feature = "macos-recording")))]
                 {
                     let mut keep = self.recorder.fixed_microphone().is_some();
