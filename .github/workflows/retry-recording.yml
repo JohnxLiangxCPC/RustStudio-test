@@ -1,7 +1,7 @@
-name: Check distinct rejected positions and both locked Cargo workspace builds
+name: Validate rejected positions against the portable mix range fixture
 on:
   push:
-    branches: [probe/rejected-mix-union-952-20270102]
+    branches: [probe/check-mix-union-953-20270102]
 permissions:
   contents: read
 env:

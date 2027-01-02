@@ -263,7 +263,6 @@ mod tests {
         let mut report = AudioReport {
             expected: 480,
             rates: Default::default(),
-            resampling: Default::default(),
             levels: Default::default(),
             stats: Default::default(),
             skips: Default::default(),
