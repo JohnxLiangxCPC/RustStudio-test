@@ -38,6 +38,18 @@ def graph_markers(output, name, gaps):
         if not empty or "unmarked" not in result or int(empty[1]) > gaps - result["unmarked"]:
             raise ValueError(f"inconsistent {name} empty markers")
         result["empty_marked"] = int(empty[1])
+    returns = [line for line in output.splitlines() if line.startswith(f"{name} all-zero returns")]
+    if returns:
+        pattern = (rf"{name} all-zero returns: (\d+) of (\d+) EMPTY-marked gaps, "
+                   r"(\d+) raw frames before clock acceptance")
+        row = re.fullmatch(pattern, returns[0]) if len(returns) == 1 else None
+        if not row:
+            raise ValueError(f"invalid {name} all-zero returns")
+        count, marked, frames = map(int, row.groups())
+        if (not 0 < marked == result.get("empty_marked") or count > marked
+                or not count <= frames <= count*9600):
+            raise ValueError(f"inconsistent {name} all-zero returns")
+        result["empty_zero_returns"] = dict(packets=count, frames=frames)
     if re.search(r"^(system|microphone) pause markers", output, re.M):
         rows = [line for line in output.splitlines() if line.startswith(f"{name} pause markers")]
         pattern = rf"{name} pause markers: (\d+) of {gaps} forward gaps with a stream pause"

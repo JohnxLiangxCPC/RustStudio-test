@@ -61,6 +61,11 @@ def input_delivery_rows(track, name, output, prefix, *, legacy=False):
                                      f"{coverage['partial']} partial, {coverage['outside']} outside")
             if empty["located"] < empty["flagged"]:
                 expected[-1] += f"  ·  EMPTY extent unknown for {empty['flagged'] - empty['located']} gap frames"
+    zeros = graph.get("empty_zero_returns")
+    if not legacy and zeros and zeros["packets"]:
+        expected[-1] += (f"  ·  First packet entirely zero after {zeros['packets']} of "
+                         f"{graph['empty_marked']} EMPTY-marked gaps ({zeros['frames']} raw frames "
+                         "before clock acceptance, separate from missing frames)")
     dequeue = track["dequeue"]
     expected.append(f"PipeWire dequeue  ·  {name}  ·  {track['input_packets']} packets, "
                     f"{dequeue['late_intervals']} intervals over 2 ms late "

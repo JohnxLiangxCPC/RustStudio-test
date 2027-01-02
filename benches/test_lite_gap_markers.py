@@ -30,6 +30,20 @@ microphone raw gap stream pauses: 2 of 3 gaps"""
             with self.assertRaises(ValueError):
                 graph_markers(invalid, "microphone", 3)
 
+    def test_returning_zero_frames_are_separate_from_the_empty_gap(self):
+        row = "\nmicrophone all-zero returns: 1 of 1 EMPTY-marked gaps, 128 raw frames before clock acceptance"
+        def parse(text):
+            return graph_markers(text, "microphone", 3)
+        self.assertNotIn("empty_zero_returns", parse(self.text))
+        self.assertEqual(parse(self.text+row)["empty_zero_returns"], dict(packets=1, frames=128))
+        zero = row.replace("1 of", "0 of").replace(", 128", ", 0")
+        self.assertEqual(parse(self.text+zero)["empty_zero_returns"], dict(packets=0, frames=0))
+        for invalid in (row+row, row.replace("1 of", "2 of"), row.replace("of 1", "of 2"),
+                        row.replace("128", "0"), row.replace("128", "9601"),
+                        row.replace("1 of", "0 of"), row.replace("raw", "mixed")):
+            with self.assertRaises(ValueError):
+                parse(self.text+invalid)
+
     def test_archived_and_saved_clipboard_rows(self):
         graph = dict(driver_matches=3, unmapped_gaps=0, **graph_markers(self.text, "microphone", 3))
         dequeue = dict(late_intervals=3, late_with_gap=3, max_excess_us=9500,
@@ -43,6 +57,13 @@ microphone raw gap stream pauses: 2 of 3 gaps"""
             self.assertTrue(row.endswith("1 without a discontinuity flag  ·  2 with a PipeWire stream pause"
                                          "  ·  1 with a PipeWire EMPTY flag"))
             self.assertNotIn("stream pause", input_delivery_rows(track, "Microphone", text, prefix, legacy=True)[0])
+            for count in (0, 1):
+                measured = dict(graph, empty_zero_returns=dict(packets=count, frames=count*128))
+                for legacy in (True, False):
+                    row = input_delivery_rows(dict(track, graph=measured), "Microphone", text, prefix,
+                                              legacy=legacy)[0]
+                    self.assertEqual("entirely zero after 1 of 1 EMPTY-marked gaps (128 raw frames" in row,
+                                     bool(count) and not legacy)
             for old in (dict(graph, pause_marked=0), {k: v for k, v in graph.items() if k != "pause_marked"}):
                 row = input_delivery_rows(dict(track, graph=old), "Microphone", text, prefix)[0]
                 self.assertNotIn("stream pause", row)
