@@ -18,6 +18,22 @@ class PacketDuration(unittest.TestCase):
             with self.subTest(first=first, second=second, retried=retried), self.assertRaises(ValueError):
                 check_slices([first, second], retried=retried)
 
+    def test_latency_tip_needs_the_same_affected_input_in_both_takes(self):
+        from lite_compare import check_latency_tip, run
+        pair = [dict(packets=["128", "256"], holes=[3, 0, 0]),
+                dict(packets=["128", "256"], holes=[0, 3, 0])]
+        none = "Lite latency tip none\n"
+        self.assertFalse(check_latency_tip(none, pair, 1024))
+        pair[1]["holes"][0] = 1
+        with self.assertRaises(ValueError):
+            check_latency_tip(none, pair, 1024)
+        pair[1]["packets"][0] = "128–256"
+        self.assertFalse(check_latency_tip(none, pair, 1024))
+        for options in (dict(second_request=960), dict(second_request=1024, uninterrupted=True),
+                        dict(second_request=2048, hold_second=True)):
+            with self.assertRaises(ValueError):
+                run(".", ".", 512, pause_latency=True, **options)
+
     def test_slice_retry_excludes_other_changes(self):
         from lite_compare import run
         from unittest.mock import patch

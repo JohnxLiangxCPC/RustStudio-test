@@ -448,6 +448,28 @@ def verify_return(text, initial, middle, takes, *, hold_first=False):
             take["lengths"].append(dict(packets=packets, raw_frames=frames, middle_packets=count))
 
 
+def check_latency_tip(text, takes, request):
+    """Verify the fixed-packet advice from both decoded saves, by input."""
+    tips = re.findall(r"^Lite latency tip (.*)$", text, re.M)
+    previous, current = takes
+    affected = []
+    for i in (0, 1):
+        size = previous["packets"][i]
+        affected.append(size if size.isdecimal() and 0 < int(size) < 960 and current["packets"][i] == size
+                        and previous["holes"][i] and current["holes"][i] else None)
+    a, b = affected
+    expected = "none"
+    if a or b:
+        detail = (f"both inputs stayed at {a} frames" if a == b else
+                  f"system audio stayed at {a} frames and the mic at {b}" if a and b else
+                  f"system audio stayed at {a} frames" if a else f"the mic stayed at {b} frames")
+        expected = (f"Input latency request rose from 960 to {request} frames, but {detail} per packet. "
+                    "Both saves had gaps. Try a larger playback buffer before previewing again.")
+    if tips != [expected]:
+        raise ValueError("latency advice disagrees with persistent input gaps")
+    return expected != "none"
+
+
 def check_slice_tip(text, takes):
     """The slice-only trial uses matching settings and verifies allowed CPU counts separately."""
     tips = re.findall(r"^Lite slice tip (.*)$", text, re.M)
@@ -682,6 +704,12 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 time.sleep(.28)
                 task = capture_task(json.loads(dump()), second_graph)
                 row["second_pause"] = pause_recorder(task, proc, portal, cli, 95)
+        if row.get("pause_latency"):
+            if first_partial(folder, wait) == first:
+                raise ValueError("latency comparison reused the first folder")
+            time.sleep(.28)
+            task = capture_task(json.loads(dump()), second_graph)
+            row["second_pause"] = pause_recorder(task, proc, portal, cli, 95)
         if any(held):
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
@@ -732,6 +760,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     single_worker_rates(text, row["takes"])
     if row.get("short_second"):
         row["slice_tip"] = check_slice_tip(text, row["takes"])
+    if row.get("second_request", 960) != 960 and not any(held):
+        row["latency_tip"] = check_latency_tip(text, row["takes"], row["second_request"])
     if any(held):
         advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
         if len(advice) != 2:
@@ -764,7 +794,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
         hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False,
-        cancel_retry=False, pause_short=False, retry_slice=False):
+        cancel_retry=False, pause_short=False, retry_slice=False, pause_latency=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 256, 512):
@@ -777,6 +807,11 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
                 or repeat_period is not None or middle_period is not None):
             raise ValueError("slice retry requires unchanged settings after fallback")
         row["retry_slice"] = True
+    if pause_latency:
+        if (second_request == 960 or pin_first or hold_second or uninterrupted or short_second
+                or retry_between or repeat_period is not None or middle_period is not None):
+            raise ValueError("second latency pause requires only an increased input latency request")
+        row["pause_latency"] = True
     if pause_short:
         if not short_second or uninterrupted:
             raise ValueError("second pause requires an interrupted short slice comparison")
