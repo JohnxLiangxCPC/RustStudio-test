@@ -16,6 +16,8 @@ struct Saved {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     rejected_repeats: [Option<u64>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    first_repeats: [Option<studio_recorder::RepeatComparison>; 2],
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     steady_requested: bool,
@@ -68,6 +70,20 @@ fn repeat_count(timing: studio_recorder::InputTiming) -> Option<u64> {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn first_repeat(timing: studio_recorder::InputTiming) -> Option<studio_recorder::RepeatComparison> {
+    let remaining = repeat_count(timing)?.checked_sub(1)?;
+    let first = timing.dequeue?.first_repeat?;
+    let frames = first
+        .equal
+        .checked_add(first.different)?
+        .checked_add(first.unavailable)?;
+    let (low, high) = packet_range(timing)?;
+    let minimum = low.max(studio_core::audio::TIMESTAMP_TOLERANCE + 1);
+    let budget = timing.packet_sizes?.rejected_frames.checked_sub(frames)?;
+    ((minimum..=high).contains(&frames) && remaining <= budget / minimum).then_some(first)
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn append_worker_rates(
     text: &mut String,
     scope: &str,
@@ -113,6 +129,8 @@ impl Saved {
             returns: timing.map(|t| t.and_then(super::packet_return)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             rejected_repeats: timing.map(|t| t.and_then(repeat_count)),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            first_repeats: timing.map(|t| t.and_then(first_repeat)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -459,6 +477,20 @@ fn report(previous: Saved, current: Saved) -> String {
                 "\n{name} rejected repeated starts after one-packet gaps  ·  Previous {before}  ·  Latest {after}  ·  Raw counts, separate from missing frames."
             )
             .unwrap();
+            if previous.first_repeats[i].is_some() || current.first_repeats[i].is_some() {
+                let describe = |s: &Saved| match (s.rejected_repeats[i], s.first_repeats[i]) {
+                    (Some(0), _) => "no repeat".to_owned(),
+                    (Some(_), Some(first)) => first.to_string(),
+                    _ => "unavailable".to_owned(),
+                };
+                write!(
+                    text,
+                    "\n{name} first rejected repeat vs buffered audio  ·  Previous {}  ·  Latest {}",
+                    describe(&previous),
+                    describe(&current),
+                )
+                .unwrap();
+            }
         }
         if previous.holes[i] == 0 && current.holes[i] == 0 {
             continue;
@@ -553,6 +585,8 @@ mod tests {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             rejected_repeats: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            first_repeats: [None; 2],
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             steady_requested: false,
@@ -592,6 +626,56 @@ mod tests {
         assert_eq!(count(6, 1, 2), None);
         assert_eq!(count(6, 4, 2), None);
         assert_eq!(count(6, u64::MAX, 1), None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn first_repeat_checks_length_budget_and_keeps_each_saved_input_separate() {
+        use studio_recorder::{DequeueTiming, InputPacketSizes, InputTiming, RepeatComparison};
+        let first = RepeatComparison {
+            equal: 3,
+            different: 120,
+            unavailable: 5,
+        };
+        let timing = |count, rejected, value| InputTiming {
+            gaps: 2,
+            dequeue: Some(DequeueTiming {
+                packets: 6,
+                rejected_repeat_after_gap: count,
+                first_repeat: Some(value),
+                ..Default::default()
+            }),
+            packet_sizes: Some(InputPacketSizes {
+                packets: 6,
+                minimum: 128,
+                maximum: 128,
+                changes: 0,
+                raw_frames: 768,
+                rejected_frames: rejected,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(first_repeat(timing(2, 256, first)), Some(first));
+        assert_eq!(first_repeat(timing(2, 255, first)), None);
+        assert_eq!(first_repeat(timing(0, 128, first)), None);
+        for equal in [2, 4, u64::MAX] {
+            let invalid = RepeatComparison { equal, ..first };
+            assert_eq!(first_repeat(timing(1, 256, invalid)), None);
+        }
+        let mut a = take(48_000, [0, 0], 0);
+        let mut b = a;
+        a.rejected_repeats = [Some(1), None];
+        a.first_repeats = [Some(first), None];
+        b.rejected_repeats = [Some(0), Some(2)];
+        b.first_repeats = [None, Some(first)];
+        let text = report(a, b);
+        assert!(text.contains(&format!(
+            "System audio first rejected repeat vs buffered audio  ·  Previous {first}  ·  Latest no repeat"
+        )));
+        assert!(text.contains(&format!(
+            "Microphone first rejected repeat vs buffered audio  ·  Previous unavailable  ·  Latest {first}"
+        )));
+        assert_eq!(text.matches("first rejected repeat").count(), 2);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

@@ -1,7 +1,7 @@
-name: Check rejected packets across a microphone replacement
+name: Compare first rejected repeats on the two latest saved Lite recordings
 on:
   push:
-    branches: [probe/lite-replacement-1179-20270102]
+    branches: [probe/lite-compare-first-1180-20270102]
 permissions:
   contents: read
 env:
@@ -29,13 +29,14 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Check the return verifier
+      - name: Check packet and lock reports
+        shell: bash
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_pause_retry test_lite_gap_markers test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Add two controlled packet events in a temporary test build
+      - name: Create a repeat only on the selected route without a trace
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -44,13 +45,12 @@ jobs:
           marker="            // Only the first packet per input may start a new sequence."
           assert s.count(marker)==1
           s=s.replace(marker, """            let mut packet=packet;
-                      if !self.levels.control.waiting() && self.stats[i].stamps.packets==10 {
-                          use std::sync::atomic::{AtomicUsize, Ordering};
-                          static TAKES: [AtomicUsize;2]=[AtomicUsize::new(0),AtomicUsize::new(0)];
-                          let take=TAKES[i].fetch_add(1,Ordering::Relaxed);
-                          let target=std::env::var("REPEAT_RETRY_CONTROL").unwrap_or_default();
-                          if i==1 && ((target=="old" && take==0) || (target=="new" && take==1)) {
-                              packet.first_sample+=packet.samples.len() as u64;
+                      if !self.levels.control.waiting() && self.stats[i].stamps.packets==24 {
+                          assert!(!self.levels.control.trace_recording_gaps());
+                          assert!(self.stats[i].dispatch.rejected.is_none());
+                          let n=packet.samples.len();
+                          if (i==0 && n==128) || (i==1 && n==512) {
+                              packet.first_sample+=n as u64;
                           }
                       }
           """+marker)
@@ -66,6 +66,7 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- fixed_packet_lengths_exclude
           python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
 
           "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
@@ -74,7 +75,7 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Verify stereo returns against PCM and MP4 boundaries
+      - name: Compare decoded Lite saves with the measured packet periods
         shell: bash
         run: |
           failed=0
@@ -92,29 +93,26 @@ jobs:
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
-          import json,os
+          import json
           import traceback
-          from lite_pause_retry import run
+          from lite_compare import run
+          import os
           errors=0
-          for case,control in (("switch-clean",""),("switch-mic","old"),("switch-system","new")):
+          for n,next_n in ((512,128),(128,512)):
               try:
-                  os.environ["REPEAT_RETRY_CONTROL"]=control
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True)
-                  assert row["stage"]=="complete"
-                  result=dict(case=case,control=control)
-                  for key,target,hz in (("archived","old",440),("saved","new",1160)):
-                      part=row[key]
-                      assert part["microphone_hz"]==hz and part["excluded_peak"] and part["mp4"]==part["aac"]
-                      data={n:v["rejected_repeats"] for n,v in part["inputs"].items()}
-                      result[key]=[part["files"],hz,part["pictures"],data]
-                      if control==target and not data["microphone"]["packets"]:
-                          raise ValueError("missing repeat on "+target)
-                  print("::notice::"+json.dumps(result,separators=(",",":")),flush=True)
-              except Exception as error:
+                  row=run(Path("/lite"),Path("/portal"),n,repeat_period=next_n,uninterrupted=True)
+                  result=[]
+                  for t,size in zip(row["takes"],[n,next_n],strict=True):
+                      d=t["decoded"]
+                      assert t["packets"]==[str(size)]*2
+                      target=0 if size==128 else 1
+                      assert t["rejected_repeats"][target]>=1
+                      assert sum(t["first_repeats"][target].values())==size
+                      result.append([size,d["pictures"],d["segments"],t["holes"],t["rejected_repeats"],t["first_repeats"]])
+                  print("::notice::case",n,next_n,json.dumps(result),flush=True)
+              except Exception as exc:
                   errors+=1
-                  print("::error::"+json.dumps(dict(failure=type(error).__name__,case=case,control=control,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                  print("::error::case",n,next_n,type(exc).__name__,str(exc)[:160],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" || failed=1

@@ -79,7 +79,7 @@ def worker_readings(text, scope):
     return rows
 
 
-def first_comparisons(text, packets, counts):
+def first_comparisons(text, packets, counts, lines):
     """Check route, take order and one packet of stereo frames per first comparison."""
     rows = [s for s in text.splitlines() if s.startswith("Lite first repeat")]
     if not rows:
@@ -105,6 +105,21 @@ def first_comparisons(text, packets, counts):
         if not max(97, low) <= sum(frames) <= min(9600, high):
             raise ValueError("first comparison outside saved packet sizes")
         result.append(dict(zip(("equal", "different", "unavailable"), frames, strict=True)))
+
+    def describe(index):
+        item = result[index]
+        if item is None:
+            return "no repeat" if counts[index] == 0 else "unavailable"
+        return (f"{item['equal']} identical, {item['different']} different, "
+                f"{item['unavailable']} unavailable stereo frames")
+
+    for i, name in enumerate(names[:2]):
+        if any(result[i::2]):
+            expected = (f"{name} first rejected repeat vs buffered audio  ·  Previous {describe(i)}"
+                        f"  ·  Latest {describe(i+2)}")
+            if lines.count(expected) != 1:
+                raise ValueError("first repeat comparison disagrees with saved reports")
+            lines.remove(expected)
     return result
 
 
@@ -151,7 +166,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     # Earlier clipboard reports have only the union and per-input changes.
     shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
     repeats = repeat_counts(text, lines)
-    comparisons = first_comparisons(text, packets, repeats)
+    comparisons = first_comparisons(text, packets, repeats, lines)
     # The two standalone reports are captured in save order. A temporary
     # length on one input must never migrate to its peer or to the next take.
     reports = text.split("Lite length report end\n")
