@@ -261,6 +261,49 @@ class SliceSummary(TestCase):
                                      distances=dict(no_skip=dict(shared=7, system=1, microphone=4)))
         self.assertEqual(distance_counts(case, positions)["skip_missing_no_skip"], 12)
 
+    def test_distance_counters_validate_both_owner_states_and_each_channel(self):
+        from capture_slice_report import distance_counts
+        from copy import deepcopy
+
+        def track(n):
+            return dict(observed=dict(mix_positions=dict(worker=dict(missing=n))))
+        def row(a, b, n):
+            return dict(distance="far", frames=n, system=a, microphone=b)
+        def endpoint(s):
+            if s in ("multiple", "no_gap"):
+                return dict(wait=s, xruns="unknown")
+            return dict(wait="below", xruns=s)
+        items = [row("possible", "rise", 3), row("rise", "rise", 2), row("multiple", "no_gap", 1),
+                 row("flat", "flat", 4), row(None, "unknown", 1), row("flat", None, 2)]
+        shared = [dict(system=endpoint(v["system"]), microphone=endpoint(v["microphone"]),
+                       mix_positions=dict(worker=v["frames"])) for v in items[:4]]
+        window = dict(count=1, frames=128, missing=0, shared=0, with_loss=0, with_shared=0)
+        skips = dict(windows=dict(other=window), outside=0, disconnected=0, xrun_distances=items,
+                     distances=dict(far=dict(shared=10, system=2, microphone=1)))
+        case = dict(compact_shared=shared, compact_skips=skips,
+                    compact_xruns=dict(system=track(12), microphone=track(11)))
+        positions = dict(missing_worker=13, shared_worker=10)
+        result = distance_counts(case, positions)
+        self.assertEqual(result["distance_xrun_far_shared_both_rise"], 2)
+        self.assertEqual(result["distance_xrun_far_shared_microphone_rise"], 3)
+        self.assertEqual(result["distance_xrun_far_shared_uncertain"], 1)
+        self.assertEqual(result["distance_xrun_far_shared_flat"], 4)
+        self.assertEqual(result["distance_xrun_far_microphone_unknown"], 1)
+        self.assertEqual(result["distance_xrun_far_system_flat"], 2)
+        for bad in (dict(system="flat"), dict(system=None, microphone=None), dict(distance="inside"),
+                    dict(system="other"), dict(frames=True), dict(frames=0), dict(extra=0)):
+            changed = deepcopy(case)
+            changed["compact_skips"]["xrun_distances"][0].update(bad)
+            with self.assertRaises(ValueError):
+                distance_counts(changed, positions)
+        for invalid in (items[:-1], items+[items[0]], None, {}):
+            skips["xrun_distances"] = invalid
+            with self.assertRaises(ValueError):
+                distance_counts(case, positions)
+        skips.update(distances=None, disconnected=1, xrun_distances=[])
+        with self.assertRaises(ValueError):
+            distance_counts(case, positions)
+
     def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
         from copy import deepcopy
 

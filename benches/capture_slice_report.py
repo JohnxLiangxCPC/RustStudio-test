@@ -262,11 +262,54 @@ def compact_positions(take):
     return result
 
 
+def distance_xruns(take, rows):
+    """Check joint endpoint states against both the distance and shared-gap inventories."""
+    items = take["compact_skips"]["xrun_distances"]
+    if not isinstance(items, list):
+        raise ValueError("invalid distance evidence")
+    states = ("flat", "rise", "possible", "unknown", "no_gap", "multiple", None)
+    seen = set()
+    channels, shared, result = Counter(), Counter(), Counter(distance_xrun_measured=1)
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"system", "microphone", "distance", "frames"}:
+            raise ValueError("invalid distance observation")
+        label, n = item["distance"], item["frames"]
+        a, b = item["system"], item["microphone"]
+        if (not isinstance(label, str) or label not in rows or type(n) is not int or n <= 0
+                or a not in states or b not in states or a is b is None or (label, a, b) in seen):
+            raise ValueError("invalid or repeated distance observation")
+        seen.add((label, a, b))
+        if a and b:
+            shared[a, b] += n
+            channel = "shared"
+            kind = ("both_rise" if a == b == "rise" else "system_rise" if a == "rise"
+                    else "microphone_rise" if b == "rise" else "flat" if a == b == "flat" else "uncertain")
+        else:
+            channel = "system" if a else "microphone"
+            kind = a or b
+        channels[label, channel] += n
+        result[f"distance_xrun_{label}_{channel}_{kind}"] += n
+
+    def state(info):
+        return info["wait"] if info["wait"] in ("multiple", "no_gap") else info["xruns"]
+
+    expected = Counter()
+    for row in take["compact_shared"]:
+        expected[state(row["system"]), state(row["microphone"])] += row["mix_positions"].get("worker", 0)
+    if (shared != expected or any(channels[label, name] != n for label, row in rows.items()
+                                  for name, n in row.items())):
+        raise ValueError("distance observations disagree with shared counters or input losses")
+    return result
+
+
 def distance_counts(take, positions):
     """Check skip intersections against independent per-input worker losses before pooling."""
     if "missing_worker" not in positions:
         return {}
     skips = take.get("compact_skips")
+    has_evidence = skips is not None and "xrun_distances" in skips
+    if has_evidence and skips.get("distances") is None:
+        raise ValueError("distance evidence without observed distances")
     if skips is None or "distances" not in skips:
         return dict(skip_unmeasured=1, skip_unclassified=positions["missing_worker"])
     check_counts({k: skips[k] for k in ("outside", "disconnected")})
@@ -313,6 +356,8 @@ def distance_counts(take, positions):
         track = take["compact_xruns"][name]["observed"]["mix_positions"]
         if channels[name]+channels["shared"] != track.get("worker", {}).get("missing", 0):
             raise ValueError("skip distances disagree with input coverage")
+    if has_evidence:
+        counts.update(distance_xruns(take, rows))
     return counts
 
 
