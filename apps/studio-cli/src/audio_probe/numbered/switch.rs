@@ -82,3 +82,55 @@ fn distinguish_spacing_from_content_width_and_rejection() {
         }
     }
 }
+
+// The gap return spans two 480-frame reads. Its duplicate can arrive
+// either before the first read or after 96 frames have been consumed.
+#[test]
+fn pre_gain_rejected_source_replay() {
+    for delayed in [false, true] {
+        for repeated_label in [false, true] {
+            let mut stats = EndpointStats::default();
+            let mode = Mode::Blocks(blocks::Blocks::new(), mixed::Mixed::new());
+            stats.dispatch.numbered = Some(Trace(mode));
+            let mut input = ClockedInput::default();
+            let read = |first: u64, stats: &mut EndpointStats, input: &mut ClockedInput| {
+                let mut out = [[0.0; 2]; FRAMES];
+                let mask = input.read_coverage(first, &mut out);
+                let trace = stats.dispatch.numbered.as_mut().unwrap();
+                trace.observe_mix(first, &out, &mask);
+                for (i, pair) in out.iter().enumerate() {
+                    let pos = first as u32 + i as u32;
+                    let expected = match pos {
+                        0..256 => sample(pos),
+                        256..384 => 0.0,
+                        384..512 => sample(pos - 128),
+                        _ if repeated_label => sample(pos - 128),
+                        _ => sample(pos),
+                    };
+                    assert_eq!(*pair, [expected; 2]);
+                }
+            };
+            for p in 0..8_u32 {
+                if p == 3 && delayed {
+                    read(0, &mut stats, &mut input);
+                }
+                let start = if p == 2 { 384 } else { p * 128 };
+                let source = (p - u32::from(repeated_label && p >= 3)) * 128;
+                let pcm = std::array::from_fn::<_, STEP, _>(|i| [sample(source + i as u32); 2]);
+                stats.observe(&mut input, u64::from(start), &pcm, false);
+                assert_eq!(stats.rejected, u64::from(p >= 3));
+            }
+            if !delayed {
+                read(0, &mut stats, &mut input);
+            }
+            read(FRAMES as u64, &mut stats, &mut input);
+            assert_eq!(input.gaps().holes, 128);
+            assert_eq!(stats.rejected_frames, 128);
+            assert_eq!(stats.dispatch.rejected_repeat_after_gap, 1);
+            let mut out = Vec::new();
+            stats.dispatch.numbered.unwrap().write(&mut out).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            println!("\npre-gain replay {delayed} {repeated_label}\n{text}end replay");
+        }
+    }
+}
