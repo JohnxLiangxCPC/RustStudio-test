@@ -1,0 +1,58 @@
+"""Recheck nonzero rejected packets, including when the profiler failed."""
+import unittest
+
+from fixture_admission import review
+from test_fixture_cadence import workload
+
+
+def refused():
+    t = workload(30)
+    trace = t["rejections"]["system"]
+    t["source_blocks"]["runs"] = [[128, 21, 0], [128, 75, 22*128], [128, 104, 98*128]]
+    t["fixture_steps"]["system"]["edges"].insert(1, dict(packet=22, offset=-128, cycle=0, source_skip=0))
+    trace["rows"] = [dict(packet=22, frames=128, start=1128, start_step=0, cycle_step=0,
+                          mix_overlap=0, neighbors=[dict(gap=0, role="following")])]
+    t["input_sizes"]["system"]["rejected_frames"] = 128
+    trace["gap_packets"][0]["following"].update(accepted=False, late_frames=None, rejection="matched")
+    return t
+
+
+class Admission(unittest.TestCase):
+    def test_repeated_clock_preserves_decisions_not_xrun_assignments(self):
+        t = refused()
+        expected = dict(packet=22, start_step=0, cycle_step=0, mix_overlap=0, skip_before=0,
+                        skip_after=0, neighbors=[dict(gap=0, role="following")])
+        self.assertEqual(review(t)["system"], dict(rejected=1, near_gaps=1, rows=[expected]))
+        t.update(stage="profile", packets=t.pop("cycles"), discontinuity=dict(repeated_edges=2))
+        self.assertEqual(review(t), dict(stage="profile", system=dict(rejected=1, near_gaps=1, rows=[expected]),
+                                         microphone=dict(rejected=0, near_gaps=0, rows=[])))
+        del t["discontinuity"]
+        with self.assertRaises(ValueError):
+            review(t)
+
+    def test_partial_overlap_and_unknown_labels(self):
+        t = refused()
+        row = t["rejections"]["system"]["rows"][0]
+        row.update(start=1100, mix_overlap=28)
+        t["source_blocks"]["runs"][1][2] = "unknown"
+        t["fixture_steps"]["system"]["edges"][1]["source_skip"] = None
+        event = review(t)["system"]["rows"][0]
+        self.assertEqual(event["mix_overlap"], 28)
+        self.assertIsNone(event["skip_before"])
+        self.assertIsNone(event["skip_after"])
+
+    def test_reject_edited_counts_clocks_and_label_steps(self):
+        for change in (dict(start_step=2), dict(cycle_step=128), dict(mix_overlap=128)):
+            t = refused()
+            t["rejections"]["system"]["rows"][0].update(change)
+            with self.assertRaises(ValueError):
+                review(t)
+        for change in (dict(source_skip=1), dict(packet=21)):
+            t = refused()
+            t["fixture_steps"]["system"]["edges"][1].update(change)
+            with self.assertRaises(ValueError):
+                review(t)
+        t = refused()
+        t["source_blocks"]["runs"].pop()
+        with self.assertRaises(ValueError):
+            review(t)

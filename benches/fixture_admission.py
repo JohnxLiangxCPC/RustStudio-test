@@ -1,0 +1,112 @@
+"""Audit recorder decisions independently of profiler continuity on locked 128-frame takes."""
+from fixture_cadence import PACKET, RATE, TRACKS, verify_rejections
+from numbered_returns import FRAMES
+
+
+def labels(take):
+    """Only the system route carries exact stereo source labels."""
+    inventory = take["source_blocks"]["runs"]
+    count = take["input_sizes"]["system"]["packets"]
+    if not 0 < len(inventory) <= 256 or not 0 < count <= FRAMES//PACKET:
+        raise ValueError("invalid label count")
+    result = []
+    for width, length, first in inventory:
+        if width != PACKET or type(length) is not int or not 0 < length <= count-len(result):
+            raise ValueError("invalid block size")
+        if first in ("zero", "unknown"):
+            result.extend([None]*length)
+        elif type(first) is int and 0 <= first <= FRAMES-length*PACKET:
+            result.extend(first+i*PACKET for i in range(length))
+        else:
+            raise ValueError("invalid source label")
+    if len(result) != count:
+        raise ValueError("incomplete source labels")
+    return result
+
+
+def skips(first, second):
+    if first is not None and second is not None:
+        return second-first-PACKET
+    return None
+
+
+def review(take):
+    stage = take["stage"]
+    if stage == "complete" and "discontinuity" not in take:
+        tracks = take["cycles"]
+    elif stage == "profile" and "discontinuity" in take:
+        tracks = take["packets"]
+    else:
+        raise ValueError("missing recorder evidence")
+    if not take["labelled_switch"] or not take["locks"] or take["capture"]["frames"] != 1800:
+        raise ValueError("expected a complete minute of locked labelled packets")
+    result = dict(stage=stage)
+    for name in TRACKS:
+        near = verify_rejections(take, name)
+        source = labels(take) if name == "system" else None
+        count = take["input_sizes"][name]["packets"]
+        edges = {}
+        last = 0
+        for edge in take["fixture_steps"][name]["edges"]:
+            index = edge["packet"]
+            if type(index) is not int or not last < index < count:
+                raise ValueError("misordered packet steps")
+            edges[index] = edge
+            last = index
+        intervals = []
+        end = total = 0
+        for loss in tracks[name]["mix_returns"]:
+            a, b = loss["start"], loss["end"]
+            if type(a) is not int or type(b) is not int or not end <= a < b <= 60*RATE:
+                raise ValueError("invalid mix coverage")
+            total += b-a
+            end = b
+            intervals.append((a, b))
+        if total != take["capture"][name]:
+            raise ValueError("incomplete mix coverage")
+        rows = []
+        for row in take["rejections"][name]["rows"]:
+            p, start = row["packet"], row["start"]
+            if type(start) is not int or abs(start) >= 2**64:
+                raise ValueError("invalid relative position")
+            overlap = sum(max(0, min(b, start+PACKET)-max(a, start)) for a, b in intervals)
+            if overlap != row["mix_overlap"]:
+                raise ValueError("wrong rejected range overlap")
+            # Unlisted edges in a complete compressed trace have ordinary steps.
+            edge = edges.get(p)
+            step = cycle = None
+            if p:
+                step = PACKET+edge["offset"] if edge else PACKET
+                cycle = edge["cycle"] if edge else PACKET
+                if any(type(x) is not int or abs(x) >= 2**64 for x in (step, cycle)):
+                    raise ValueError("invalid clock steps")
+            if (row.get("start_step"), row.get("cycle_step")) != (step, cycle):
+                raise ValueError("rejection and independent packet clocks disagree")
+            event = dict(packet=p, start_step=step, cycle_step=cycle, mix_overlap=overlap,
+                         neighbors=row["neighbors"])
+            if source is not None:
+                before = skips(source[p-1], source[p]) if p else None
+                after = skips(source[p], source[p+1]) if p+1 < count else None
+                for index, delta in ((p, before), (p+1, after)):
+                    if ((index in edges and edges[index]["source_skip"] != delta)
+                            or (index not in edges and delta)):
+                        raise ValueError("rejected source step disagrees with labels")
+                event.update(skip_before=before, skip_after=after)
+            rows.append(event)
+        result[name] = dict(rejected=len(rows), near_gaps=near, rows=rows)
+    return result
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path)
+    args = parser.parse_args()
+    try:
+        result = review(json.loads(args.file.read_text()))
+    except (KeyError, ValueError, TypeError, OSError, IndexError, AttributeError):
+        parser.error("invalid or incomplete recorder report")
+    print(json.dumps(result, indent=2))
