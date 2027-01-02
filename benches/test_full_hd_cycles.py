@@ -791,6 +791,33 @@ class SharedPacketReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid final"):
             verify_packet_clocks(text+line, tracks)
 
+    def test_post_gap_recovery_counts_windows_and_checks_both_inputs(self):
+        from full_hd_dispatch import verify_recovery
+        tracks = {}
+        text = ""
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 4 intervals, 0 omitted\n"
+            tracks[name] = dict(gaps=[], mix_returns=[])
+            for start, size in ((0, 128), (1024, 256), (2304, 128), (3200, 128)):
+                text += f"{name} gap cycles: {start+500} to {start+500+2*size}, missing {size} input frames\n"
+                tracks[name]["gaps"].append(dict(start=start, prior_frames=size, frames=size,
+                                                 driver_step=2*size, shared_frames=size))
+                tracks[name]["mix_returns"].append(dict(start=start, end=start+size))
+        tracks["system"]["mix_returns"].insert(1, dict(start=512, end=513))
+        tracks["microphone"]["mix_returns"].insert(2, dict(start=2047, end=2048))
+        tracks["system"]["mix_returns"].insert(4, dict(start=2432, end=2433))
+        line = ("After shared one-packet gaps with matching graph timestamps, both inputs covered the "
+                "next three packet lengths in 1 of 4 cases. Further loss in 2. Insufficient recording time in 1.\n")
+        self.assertEqual(verify_recovery(text+line, tracks, 3711), dict(complete=1, interrupted=2, truncated=1))
+        for bad in ("", line*2, line.replace("1 of 4", "2 of 4"), line.replace("loss in 2", "loss in 1")):
+            with self.assertRaisesRegex(ValueError, "post-gap"):
+                verify_recovery(text+bad, tracks, 3711)
+        line = line.replace("1 of 4", "2 of 4").replace("time in 1", "time in 0")
+        self.assertEqual(verify_recovery(text+line, tracks, 3712)["complete"], 2)
+        for gap in tracks["system"]["gaps"]:
+            gap["driver_step"] = 0
+        self.assertEqual(verify_recovery(text, tracks, 3712)["complete"], 0)
+
     def test_loss_spacing_uses_both_graph_clocks_and_equal_mix_distances(self):
         from full_hd_dispatch import verify_spacing
 

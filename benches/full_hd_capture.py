@@ -829,8 +829,9 @@ def retain_labelled_packets(report, tracks, text):
                                              tracks["system"], report["rejections"]["system"])
     blocks = report["source_blocks"]
     blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
-    from full_hd_dispatch import verify_spacing
+    from full_hd_dispatch import verify_recovery, verify_spacing
     report["shared_spacing"] = verify_spacing(text, tracks)
+    report["shared_recovery"] = verify_recovery(text, tracks, SECONDS * RATE)
     from fixture_admission import verify_mix
     report["rejected_mix"] = verify_mix(text, report["rejections"], tracks)
     from fixture_steps import explain

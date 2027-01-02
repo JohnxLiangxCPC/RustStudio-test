@@ -339,6 +339,33 @@ def shared_clocks(text, tracks, *, double=False):
     return [(key, left[key], right[key]) for key in sorted(left.keys() & right.keys())]
 
 
+def verify_recovery(text, tracks, frames):
+    """Compare each complete shared one-packet gap with both final mixer loss maps."""
+    complete = interrupted = truncated = 0
+    for (start, width), (a, _), (b, _) in shared_clocks(text, tracks):
+        if a is None or a != b:
+            continue
+        first = start+width
+        end = first+3*width
+        if not 0 <= start < first <= frames:
+            raise ValueError("shared gap outside the mix")
+        if end > frames:
+            truncated += 1
+        elif any(m["start"] < end and first < m["end"]
+                 for name in ("system", "microphone") for m in tracks[name]["mix_returns"]):
+            interrupted += 1
+        else:
+            complete += 1
+    total = complete+interrupted+truncated
+    prefix = "After shared one-packet gaps with matching graph timestamps,"
+    expected = ([] if not total else
+                [f"{prefix} both inputs covered the next three packet lengths in {complete} of {total} cases. "
+                 f"Further loss in {interrupted}. Insufficient recording time in {truncated}."])
+    if [line for line in text.splitlines() if line.startswith(prefix)] != expected:
+        raise ValueError("incorrect post-gap mixer coverage")
+    return dict(complete=complete, interrupted=interrupted, truncated=truncated)
+
+
 def verify_spacing(text, tracks):
     """Independently group equal steps without copying any absolute driver stamps."""
     from itertools import groupby, pairwise
