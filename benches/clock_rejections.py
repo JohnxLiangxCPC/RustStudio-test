@@ -165,14 +165,18 @@ def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
     return data
 
 
-def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
+def repeat_count(text, name, sizes, gaps, returns, rows, omitted, *, current=False):
     """Bound the live count using delivery indices, independent of driver ticks."""
     result = repeat_summary(text, name, sizes)
     lines = [s for s in text.splitlines() if s.startswith(f"{name} repeat snapshot")]
     if result is None:
         if lines:
             raise ValueError("snapshot without repeat count")
-        return None
+        if not current:
+            return None
+        # Current recordings suppress only zero. Check that claim against
+        # the delivery sequence even when every repeat line is absent.
+        result = {"reported": 0}
     count = result["reported"]
     fixed = sizes["min_frames"] == sizes["max_frames"]
     last = max(rows, default=-1)

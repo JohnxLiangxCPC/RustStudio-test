@@ -64,7 +64,8 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
         ranges = [dict(system={}, start=100, frames=30), dict(microphone={}, start=130, frames=10)]
 
         def read(value, widths=sizes):
-            return compact.repeats(value, "system", widths, edges, 64, ranges, 150)
+            inventory = compact.rejected(value, "system", widths)
+            return compact.repeats(value, "system", widths, edges, 64, ranges, 150, inventory)
 
         self.assertEqual(read(text), dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
         self.assertIsNone(read(text, sizes | dict(max_frames=256)))
@@ -74,6 +75,16 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
                 read(text.replace(old, new))
         with self.assertRaises(ValueError):
             read(text.split("system repeat snapshots")[0])
+
+        with self.assertRaisesRegex(ValueError, "packet order"):
+            read(text.split("system rejected repeated starts")[0])
+
+    def test_distinct_rejected_positions_are_not_per_pair_totals(self):
+        rows = [dict(start=x, frames=128) for x in (-64, 0, 0, 64)]
+        misses = [dict(start=40, end=140), dict(start=181, end=200)]
+        self.assertEqual(compact.packet_union(rows, misses), dict(positions=192, missing=111))
+        with self.assertRaises(ValueError):
+            compact.packet_union(rows*17, misses)
 
     def test_private_compact_review_cannot_satisfy_packet_clock_checks(self):
         opts = dict(compact_gap_tail=True, player_frames=128)

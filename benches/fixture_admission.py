@@ -56,6 +56,18 @@ def distinct(rows, misses, *, window=(0, RATE*60)):
 
 def packet_coverage(rows, misses):
     """Check individual overlaps and their union for any negotiated packet size."""
+    union = packet_union(rows, misses)
+    for row in rows:
+        start, size = row["start"], row["frames"]
+        left, right = max(0, start), min(RATE*60, start+size)
+        overlap = sum(max(0, min(right, m["end"])-max(left, m["start"])) for m in misses)
+        if row["mix_overlap"] != overlap:
+            raise ValueError("rejected packet disagrees with mix returns")
+    return union
+
+
+def packet_union(rows, misses):
+    """Count each rejected position just once, including across repeated deliveries."""
     limit = RATE*60
     if len(rows) > 64:
         raise ValueError("too many retained rejections")
@@ -66,9 +78,6 @@ def packet_coverage(rows, misses):
         if type(start) is not int or type(size) is not int or size <= 0:
             raise ValueError("invalid rejected packet range")
         left, right = max(0, start), min(limit, start+size)
-        overlap = sum(max(0, min(right, m["end"])-max(left, m["start"])) for m in misses)
-        if row["mix_overlap"] != overlap:
-            raise ValueError("rejected packet disagrees with mix returns")
         if left < right:
             covered[left:right] = b"\x01"*(right-left)
     missing = sum(covered.count(1, m["start"], m["end"]) for m in misses)

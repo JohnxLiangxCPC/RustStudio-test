@@ -2,7 +2,7 @@
 import re
 
 from clock_rejections import rejected, repeat_count
-from fixture_admission import _repeat_line
+from fixture_admission import _repeat_line, packet_union, verify_mix
 from lite_mixer_onsets import mix_origin
 from lite_steady_edges import compact_edges
 from recording_xruns import gap_edges, gap_history, mixer_report
@@ -77,16 +77,16 @@ def partition(ranges, name, rows, prefix):
     return totals
 
 
-def repeats(text, name, sizes, edges, detailed, ranges, frames):
+def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     """Verify both sides of each repeat independently of the detailed gap limit."""
-    rows, info = rejected(text, name, sizes)
+    rows, info = inventory
     size = sizes["min_frames"]
     if info["omitted"] or size != sizes["max_frames"]:
         # The tail does not store the previous packet size or acceptance flags.
         return None
     returns = {edge["packet_index"]: i for i, edge in enumerate(edges)}
     gaps = [dict(edge, prior_frames=size) for edge in edges]
-    report = repeat_count(text, name, sizes, gaps, returns, rows, 0) or {}
+    report = repeat_count(text, name, sizes, gaps, returns, rows, 0, current=True)
     snapshots = report.get("snapshots", {}).get("rows", [])
     if len(snapshots) != report.get("reported", 0):
         raise ValueError("missing repeat snapshots")
@@ -129,10 +129,19 @@ def summarize(text, sizes, capture, frames):
     total, mix = mixer_report(text, tracks)
     if total != frames or not mix or mix["ranges"] is None or mix["shared"] != capture["both"]:
         raise ValueError("need complete mixer coverage for compact gaps")
+    traces = {}
     for name, stats in summary.items():
         edges = tracks[name]["gaps"]
+        inventory = rejected(text, name, sizes[name])
+        rows, info = inventory
+        traces[name] = dict(info, rows=[row for row, _ in rows.values()])
+        tracks[name]["mix_returns"] = [dict(start=r["start"], end=r["start"]+r["frames"])
+                                       for r in mix["ranges"] if name in r]
         stats["mix"] = partition(mix["ranges"], name, edges, stats["detailed"])
-        stats["repeats"] = repeats(text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames)
+        stats["repeats"] = repeats(text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames, inventory)
         if sum(stats["mix"].values()) != capture[name]:
             raise ValueError("inconsistent compact mixer loss")
+    unions = verify_mix(text, traces, tracks, coverage=packet_union)
+    for name, trace in traces.items():
+        summary[name]["rejected_mix"] = None if trace["omitted"] else unions.get(name, dict(positions=0, missing=0))
     return summary
