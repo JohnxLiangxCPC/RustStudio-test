@@ -1,7 +1,7 @@
-name: Check repeat and capture timing in saved dual-input reports
+name: Validate packet size runs surrounding a repeated start
 on:
   push:
-    branches: [probe/saved-repeat-handoffs-1047-20270102]
+    branches: [probe/repeat-size-runs-1048-20270102]
 permissions:
   contents: read
 env:

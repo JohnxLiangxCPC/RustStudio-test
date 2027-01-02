@@ -82,19 +82,28 @@ def repeat_gaps(track):
     gaps = {e["packet"]: i for i, e in enumerate(trace["events"])}
     last = max(gaps, default=0)
     snapshots = track["repeated_returns"]["snapshots"]
-    changes = {e["packet"]: e for e in track.get("packet_transitions", {}).get("events", [])}
+    transitions = track.get("packet_transitions", {})
+    changes = {e["packet"]: e for e in transitions.get("events", [])}
     handoffs = checked(track, track["gap_handoffs"]) if "gap_handoffs" in track else None
     rows = []
     beyond = 0
     for snapshot in snapshots["rows"]:
         packet, size = snapshot["packet"], snapshot["frames"]
         returned = packet-1
-        # The three deliveries share one size. A switch into the first
-        # packet is possible, but the two accepted packets cannot be refused.
+        # A switch into the first of the three equal-sized packets is valid.
         entry = changes.get(packet-2)
         if (packet in changes or returned in changes or packet in gaps
                 or entry and (entry["after"] != size or entry["clock"] == "rejected")):
             raise ValueError("repeat conflicts with packet boundaries")
+        # The next transition identifies the preceding run even when the
+        # first packet in the triple did not change size. Never extend a
+        # truncated transition inventory past its last known size.
+        following = next((e for p, e in changes.items() if p > packet), None)
+        if following is not None:
+            if following["before"] != size:
+                raise ValueError("repeat disagrees with next size change")
+        elif changes and not transitions["omitted"] and changes[max(changes)]["after"] != size:
+            raise ValueError("repeat disagrees with final packet size")
         if returned not in gaps:
             if returned <= last or not trace["omitted"]:
                 raise ValueError("no gap at repeated return")
