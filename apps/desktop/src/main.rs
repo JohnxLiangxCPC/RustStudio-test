@@ -2490,7 +2490,23 @@ fn lite_session() {
         let check_saved = env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some();
         let copy_saved = |app: &mut Desktop| {
             assert!(app.recorder.has_saved_take());
-            let output = retry::click_text(&ctx, app, "Copy audio report");
+            // Extra gap locations in the previous take can push the new
+            // copy button below the 900 × 600 test viewport.
+            let label = "Copy audio report";
+            let mut pages = 0;
+            while !draw(&ctx, app, None, false).0.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == label
+                    && item.clip_rect.contains_rect(t.visual_bounding_rect()))
+            }) {
+                assert!(pages < 12, "saved audio report did not scroll into view");
+                retry::scroll_report(&ctx, app, -0.1);
+                pages += 1;
+            }
+            let output = retry::click_text(&ctx, app, label);
+            if pages > 0 {
+                // Return to the archived summary for the next clipboard check.
+                retry::scroll_report(&ctx, app, 1.0);
+            }
             let [egui::OutputCommand::CopyText(text)] = output.platform_output.commands.as_slice()
             else {
                 panic!("missing saved audio report after retry");
