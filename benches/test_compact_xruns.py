@@ -196,6 +196,20 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 600040
         self.assertEqual(observe(3000193).wait_remaining, "below")
         self.assertEqual(observe(2, -2999998).input, "same")
         self.assertEqual(observe(2, -2999999).input, "reversed")
+        # The compact representation has no full pair of delivery intervals.
+        from compact_gaps import tail_callbacks
+        edge = dict(before=144, after=432, packet_index=65, event_class="L", wait_class="S")
+        tail_callbacks("Private tail callbacks system: 1 polls\n"
+                       "Private tail callback system: 64 65 144 200 202 100 100 poll 100 6000200 6000400 spa 10 6000180 10",
+                       "system", [edge], dict(min_frames=144, max_frames=144))
+        self.assertEqual(observe(-98).driver, "before_poll")
+        self.assertEqual(observe(3000190).wait_remaining, "reached")
+        self.assertEqual(observe(3000191).wait_remaining, "uncertain")
+        self.assertEqual(observe(3000193).wait_remaining, "below")
+        prior = dict(wait_ns=0, callback_to_dequeue_ns=100, dequeue_ns=6000500)
+        compact.check_return_transfer(dict(edge, frames=144), prior)
+        with self.assertRaises(ValueError):
+            compact.check_return_transfer(dict(edge, frames=144), dict(prior, dequeue_ns=6000499))
         del edge["return_poll"]["spa_phases"]
         self.assertEqual(observe(100).input, "in_poll")
         cycles[2]["flags"] = 2

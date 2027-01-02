@@ -39,6 +39,9 @@ def check_return_transfer(edge, prior):
         # Repeat pairs require a gap exactly one packet wide.
         wait = prior["wait_ns"]
         kind = "U" if wait is None else "L" if wait*48000 >= edge["frames"]*10**9 else "S"
+        poll = edge.get("return_poll")
+        if poll and poll["before_final_poll_ns"]+poll["until_dequeue_ns"] > prior["dequeue_ns"]:
+            raise ValueError("return poll exceeds compact dequeue interval")
         if edge["wait_class"] != kind:
             raise ValueError("return wait disagrees with compact gap")
     if "callback" in edge and ((edge["callback"] or {}).get("to_dequeue_ns")
@@ -578,7 +581,7 @@ def gap_start(history, span, node, edge):
     before = poll["before_final_poll_ns"]
     if (low > high or not 0 <= first_callback <= local <= until
             or local-first_callback != sample["after_first_ns"]
-            or before+until > edge["intervals_ns"][0]):
+            or ("intervals_ns" in edge and before+until > edge["intervals_ns"][0])):
         raise ValueError("inconsistent gap start timeline")
     reference = cycle_reference_ns(edge["after"])+low-local
     phases = poll.get("spa_phases")

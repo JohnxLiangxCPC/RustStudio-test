@@ -42,13 +42,36 @@ def callback_window(poll, prior):
                 prior_frames=prior, period=reached)
 
 
+def tail_poll(raw, gap, prior, elapsed):
+    """Use durations from the same delivery as the callback, never a neighbouring poll."""
+    match = re.fullmatch(r"(\d{1,20}) (\d{1,20}) (\d{1,20}) spa (unavailable|\d{1,10} \d{1,10} \d{1,10})", raw)
+    if not match:
+        raise ValueError("invalid tail poll")
+    before, first, until = map(int, match.groups()[:3])
+    if first+elapsed != until or before+until >= 2**64:
+        raise ValueError("invalid tail poll timeline")
+    poll = dict(before_final_poll_ns=before, until_first_process_ns=first, until_dequeue_ns=until)
+    event = "U"
+    if match[4] != "unavailable":
+        parts = list(map(int, match[4].split()))
+        if max(parts) >= 2**32 or sum(parts) != first:
+            raise ValueError("invalid tail SPA phases")
+        event = "L" if parts[1]*48000 >= prior*10**9 else "S"
+        poll["spa_phases"] = {k: dict(wall_ns=v) for k, v in zip(("before", "wait", "after"), parts, strict=True)}
+    if event != gap.get("event_class"):
+        raise ValueError("tail SPA wait disagrees with recorded class")
+    return poll
+
+
 def tail_callbacks(text, name, edges, sizes):
     """Bind each optional callback to both its compact gap index and packet number."""
     headers = [s for s in text.splitlines() if s.startswith(f"Private tail callbacks {name}")]
     rows = [s for s in text.splitlines() if s.startswith(f"Private tail callback {name}")]
     if not headers and not rows:
         return None
-    if headers != [f"Private tail callbacks {name}: {len(edges)}"] or len(rows) != len(edges):
+    header = f"Private tail callbacks {name}: {len(edges)}"
+    with_polls = headers == [header+" polls"]
+    if (not with_polls and headers != [header]) or len(rows) != len(edges):
         raise ValueError("incomplete tail callback history")
     measured = 0
     for i, (row, gap) in enumerate(zip(rows, edges, strict=True), 64):
@@ -59,6 +82,9 @@ def tail_callbacks(text, name, edges, sizes):
         if timing == "unavailable":
             gap["callback"] = None
             continue
+        timing, sep, raw = timing.partition(" poll ")
+        if bool(sep) != with_polls:
+            raise ValueError("incomplete tail poll history")
         match = re.fullmatch(r"(\d{1,20}) (-?\d{1,20}) (-?\d{1,20}) (\d{1,20}) (\d{1,20})", timing)
         if not match:
             raise ValueError("invalid tail callback")
@@ -66,6 +92,8 @@ def tail_callbacks(text, name, edges, sizes):
         if (not 0 < sizes["min_frames"] <= prior <= sizes["max_frames"] < 2**64
                 or not -(2**63) <= low <= high < 2**63 or offset+remaining >= 2**64):
             raise ValueError("invalid tail callback bounds")
+        if with_polls:
+            gap["return_poll"] = tail_poll(raw, gap, prior, offset+remaining)
         gap["callback"] = callback_window(dict(callback_cycle_ns=[low, high], input_after_first_ns=offset,
                                                 input_to_dequeue_ns=remaining), prior)
         measured += 1
@@ -105,6 +133,8 @@ def read_track(text, name, sizes):
     callbacks = tail_callbacks(text, name, tail["rows"], sizes)
     if callbacks is not None:
         stats["tail_callbacks"] = callbacks
+        polls = [g["return_poll"] for g in tail["rows"] if "return_poll" in g]
+        stats["tail_polls"] = dict(measured=len(polls), spa=sum("spa_phases" in p for p in polls))
     if coverage:
         stats["waits"] = check_tail(tail["rows"], coverage["omitted"])
         if "ready_order" in coverage:

@@ -24,6 +24,10 @@ struct Callback {
     offset: u64,
     remaining: u64,
     prior_frames: u64,
+    before_poll: u64,
+    first_process: u64,
+    until_dequeue: u64,
+    spa: Option<[u32; 3]>,
 }
 
 impl Callback {
@@ -38,11 +42,16 @@ impl Callback {
         let remaining = current
             .dequeued
             .checked_duration_since(first.checked_add(offset)?)?;
+        let spa = recording_wait::final_event_ns(poll).and(poll.phases);
         Some(Self {
             first,
             offset: offset.as_nanos().try_into().ok()?,
             remaining: remaining.as_nanos().try_into().ok()?,
             prior_frames: prior.frames,
+            before_poll: poll.before_final_poll.as_nanos().try_into().ok()?,
+            first_process: poll.until_first_process?.as_nanos().try_into().ok()?,
+            until_dequeue: poll.until_dequeue.as_nanos().try_into().ok()?,
+            spa: spa.map(|p| p.wall_ns),
         })
     }
 }
@@ -188,7 +197,8 @@ impl Tail {
         name: &str,
         anchor: &ClockAnchor,
     ) -> io::Result<()> {
-        writeln!(out, "Private tail callbacks {name}: {}", self.0.len())?;
+        let count = self.0.len();
+        writeln!(out, "Private tail callbacks {name}: {count} polls")?;
         for (i, edge) in self.0.iter().enumerate() {
             let index = MAX_GAPS + i;
             write!(
@@ -198,11 +208,21 @@ impl Tail {
             )?;
             if let Some(sample) = &edge.callback {
                 let (low, high) = anchor.offset(sample.first, edge.after);
-                writeln!(
+                write!(
                     out,
-                    "{} {low} {high} {} {}",
-                    sample.prior_frames, sample.offset, sample.remaining
+                    "{} {low} {high} {} {} poll {} {} {} spa ",
+                    sample.prior_frames,
+                    sample.offset,
+                    sample.remaining,
+                    sample.before_poll,
+                    sample.first_process,
+                    sample.until_dequeue
                 )?;
+                if let Some([setup, wait, after]) = sample.spa {
+                    writeln!(out, "{setup} {wait} {after}")?;
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
             } else {
                 writeln!(out, "unavailable")?;
             }
@@ -322,7 +342,11 @@ mod tests {
             until_first_process: Some(ns(20)),
             first_process_cpu: None,
             input_after_first: Some(ns(130)),
-            phases: None,
+            phases: Some(studio_platform::linux::audio::NativePollPhases {
+                wall_ns: [2, 15, 3],
+                cpu_ns: None,
+                wait_cpu_ns: None,
+            }),
         };
         let anchor = ClockAnchor {
             before: prior.dispatch,
@@ -338,11 +362,15 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(
-                "Private tail callbacks system: 2\n",
-                "Private tail callback system: 64 65 128 111 120 130 50\n",
+                "Private tail callbacks system: 2 polls\n",
+                "Private tail callback system: 64 65 128 111 120 130 50 poll 100 20 200 spa 2 15 3\n",
                 "Private tail callback system: 65 68 unavailable\n",
             )
         );
+        poll.input_after_first = Some(ns(130));
+        poll.phases.as_mut().unwrap().wall_ns[0] += 1;
+        let sample = Callback::read(&prior, &current, &poll).unwrap();
+        assert!(sample.spa.is_none());
         poll.input_after_first = Some(ns(181));
         assert!(Callback::read(&prior, &current, &poll).is_none());
         poll.input_after_first = Some(ns(180));

@@ -87,6 +87,32 @@ class CompactGaps(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 read(bad)
 
+    def test_tail_polls_bind_to_the_local_dequeue_and_event_bucket(self):
+        lines = ("Private tail callbacks system: 2 polls\n"
+                 "Private tail callback system: 64 65 128 -20 10 180 17 poll 77 2666672 2666869 spa 2 2666667 3\n"
+                 "Private tail callback system: 65 66 unavailable")
+
+        def read(extra, event="L"):
+            source = fixture().replace("16740 S L N", "16740 S "+event+" N")
+            return compact.read_track(source+"\n"+extra, "system", dict(packets=70, min_frames=128, max_frames=256))
+
+        gaps, stats = read(lines)
+        self.assertEqual(stats["tail_polls"], dict(measured=1, spa=1))
+        self.assertNotIn("return_poll", gaps[65])
+        poll = gaps[64]["return_poll"]
+        self.assertEqual(poll["until_dequeue_ns"], 2666869)
+        self.assertEqual(poll["spa_phases"]["wait"]["wall_ns"], 2666667)
+        unknown = lines.replace("2 2666667 3", "unavailable")
+        self.assertNotIn("spa_phases", read(unknown, "U")[0][64]["return_poll"])
+        for bad in (unknown, lines.replace(" polls", ""), lines.replace("2666869", "2666868"),
+                    lines.replace("2 2666667", "3 2666666"), lines.replace("77", str(2**64-1)),
+                    lines.replace("2 2666667", "3 2666667"), lines.replace(" spa ", " "),
+                    lines.replace("poll 77 2666672 2666869 spa 2 2666667 3", "").rstrip()):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(bad)
+        with self.assertRaises(ValueError):
+            compact.tail_poll(f"0 {2**32} {2**32} spa 0 {2**32} 0", dict(event_class="L"), 128, 0)
+
     def test_validate_wait_classes_and_boundary(self):
         text = fixture()
         def read(value):

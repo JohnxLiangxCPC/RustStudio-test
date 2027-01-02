@@ -1,7 +1,7 @@
-name: Check driver to poll wait timing against prior packet durations
+name: Check final poll timing after the first 64 audio gaps
 on:
   push:
-    branches: [probe/remaining-wait-1300-20270102]
+    branches: [probe/tail-poll-1306-20270102]
 permissions:
   contents: read
 env:
@@ -50,7 +50,8 @@ jobs:
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
       - name: Check per-input retention at the diagnostic bound
         run: |
-          rustfmt --check --edition 2024 apps/studio-cli/src/audio_probe/numbered/runs.rs
+          rustfmt --check --edition 2024 apps/studio-cli/src/audio_probe/graph/tail.rs
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-codecs,linux-wait-trace -- graph::tail:: --test-threads=1
           python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-codecs,linux-wait-trace -- numbered::runs:: --test-threads=1
           python3 .github/cargo-check.py test --locked -p studio-core -- input_trace_holds_512_ranges
       - name: Build recorder
@@ -311,6 +312,9 @@ jobs:
                   gaps=r["compact_gaps"][name]
                   tail=gaps["tail_callbacks"]
                   assert sum(tail.values())==gaps["compact"]
+                  polls=gaps["tail_polls"]
+                  assert polls["measured"]==tail["measured"] and 0<=polls["spa"]<=polls["measured"]
+                  print("::notice::tail",num,name,gaps["compact"],polls["measured"],polls["spa"])
                   rejects=[]
                   for p in view["repeat_windows"]:
                       if p.get("callback"):
