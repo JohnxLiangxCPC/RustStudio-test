@@ -145,7 +145,10 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -
             draw(ctx, app, None, false);
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(app.recorder.outcome, Some(studio_recorder::Outcome::Cancelled));
+        assert_eq!(
+            app.recorder.outcome,
+            Some(studio_recorder::Outcome::Cancelled)
+        );
         assert!(preview.waiting() && preview.stop_requested());
         assert_eq!(preview.frames(), 0);
         assert_eq!(preview.completed_segments(), 0);
@@ -279,7 +282,9 @@ pub(super) fn check(
             assert!(intervals.next().is_none());
             assert_eq!(
                 interval.is_some(),
-                timing.dequeue.is_some_and(|t| t.rejected_repeat_after_gap > 0)
+                timing
+                    .dequeue
+                    .is_some_and(|t| t.rejected_repeat_after_gap > 0)
             );
             let prefix = format!("First rejected repeat  ·  {name}  ·  ");
             let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
