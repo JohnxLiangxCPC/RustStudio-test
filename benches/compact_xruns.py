@@ -179,7 +179,7 @@ def observed_clocks(records, graph):
     # As in period-switch trials, one node can appear before its peer.
     # Never use cycles without that input to establish an xrun count.
     history = verify(records, lower, upper, graph, dict(separate="shared", switch=True),
-                     sequence=True, repeated=True, driver_counts=True)
+                     sequence=True, repeated=True, driver_counts=True, driver_observations=True)
     return {name: [c for c in history[name] if node in c["inputs"]]
             for name, node in zip(INPUTS, NODES, strict=True)}
 
@@ -227,6 +227,55 @@ def endpoint_change(history, counts, by_frame, edge):
     if not signs:
         return state, "following"
     return state, next(iter(signs)) if len(signs) == 1 else "mixed"
+
+
+DriverRepeat = namedtuple("DriverRepeat", "step same_cycle recovery status signal awake")
+
+
+def repeated_driver(history, first, last):
+    """Describe equal scheduled times without exporting clock or signal values."""
+    from driver_recovery import STATES
+
+    def unsigned(value):
+        return type(value) is int and 0 <= value < 2**64
+
+    def read(cycle):
+        row = cycle.get("driver_observation", {})
+        flags = cycle.get("flags")
+        recovery = bool(flags & 2) if unsigned(flags) else None
+        status = row.get("status")
+        if status not in STATES:
+            status = "unknown"
+        signal, awake, finish = (row.get(k) for k in ("signal", "awake", "finish"))
+
+        def valid(value):
+            return unsigned(value) and value > 0 and abs(value-cycle["stamp"]) <= 10**9
+
+        if status not in ("triggered", "awake", "finished") or not valid(signal):
+            signal = None
+        # Pending nodes may still hold a wake or completion from a previous run.
+        if (status not in ("awake", "finished") or signal is None or not valid(awake) or awake < signal
+                or status == "finished" and (not valid(finish) or finish < awake)):
+            awake = None
+        return recovery, status, signal, awake
+
+    def direction(a, b):
+        if a is None or b is None:
+            return None
+        return "same" if a == b else "advanced" if b > a else "earlier"
+
+    rows = []
+    for i in range(first, last):
+        left, right = history[i], history[i+1]
+        if left["stamp"] != right["stamp"]:
+            continue
+        a, b = left.get("cycle"), right.get("cycle")
+        same = a == b if unsigned(a) and unsigned(b) else None
+        prior, state, signal, awake = read(left)
+        current, next_state, next_signal, next_awake = read(right)
+        rows.append(DriverRepeat(i-first, same, (prior, current), (state, next_state),
+                                 direction(signal, next_signal), direction(awake, next_awake)))
+    return tuple(rows)
 
 
 DriverSteps = namedtuple("DriverSteps", "normal repeated rounded short wide xruns")
@@ -316,6 +365,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         if "source_coverage" in edge:
             edge["driver_progress"] = irregular_progress(history, by_frame, edge) if unique else None
             edge["driver_steps"] = driver_steps(history, span[0], span[3]) if unique else None
+            edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
     start = next((i for i, c in enumerate(history) if c == worker[0]), None)
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
@@ -415,7 +465,7 @@ def shared_losses(tracks, ranges):
             mic = tracks["microphone"]["gaps"][part["microphone"]["gaps"][0]]
             if edge["unique_clock"] and mic["unique_clock"]:
                 callbacks = tuple((e.get("callback") or {}).get("period") for e in (edge, mic))
-                timing = edge["driver_steps"], callbacks
+                timing = edge["driver_steps"], callbacks, edge["repeated_driver"]
         groups[sw, sx, mw, mx, same, source, timing] += part["frames"]
     rows = []
     for (sw, sx, mw, mx, same, source, timing), frames in groups.items():
@@ -426,7 +476,9 @@ def shared_losses(tracks, ranges):
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
                                  absent=None if skip is None else [low, high], driver_progress=progress)
         if timing is not None:
-            steps, callbacks = timing
+            steps, callbacks, repeated = timing
+            if repeated:
+                row["repeated_driver"] = [pair._asdict() for pair in repeated]
             row["driver"] = steps._asdict()
             row["callbacks"] = dict(zip(INPUTS, callbacks, strict=True))
         rows.append(row)

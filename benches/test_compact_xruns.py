@@ -348,6 +348,29 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "driver counter reset"):
             compact.driver_steps(history, 1, 6)
 
+    def test_repeated_driver_preserves_recovery_and_ignores_stale_wakes(self):
+        system, mic = compact.NODES
+        graph = {"Dummy-Driver": (5,), system: (6,), mic: (7,)}
+        records = []
+        for i, t in enumerate([0, 1, 2, 2, 2, 3, 4]):
+            status = "triggered" if i == 2 else "finished"
+            s = 6_000_000+10*max(3, i)
+            records.extend([dict(type="info", count=i), dict(type="clock", id=5, rate="1/48000", cycle=t,
+                            flags=2 if i == 3 else 0, duration=144, nsec=3_000_000*t),
+                            dict(type="driver", id=5, status=status, signal=s, awake=s+1, finish=s+2),
+                            dict(type="follower", id=6, name=system, xrun_count=0),
+                            dict(type="follower", id=7, name=mic, xrun_count=0)])
+        history = compact.observed_clocks(records, graph)["system"]
+        first, second = compact.repeated_driver(history, 1, 5)
+        self.assertEqual(first, (1, True, (False, True), ("triggered", "finished"), "same", None))
+        self.assertEqual(second, (2, True, (True, False), ("finished", "finished"), "advanced", "advanced"))
+        history[4].update(cycle=None, flags=None)
+        history[4]["driver_observation"].update(finish=0, signal=1)
+        last = compact.repeated_driver(history, 1, 5)[1]
+        self.assertEqual(last, (2, None, (True, None), ("finished", "finished"), "earlier", None))
+        history[3]["driver_observation"].update(signal=10**12)
+        self.assertIsNone(compact.repeated_driver(history, 1, 5)[1].signal)
+
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
                    for i, (t, c) in enumerate(zip([0, 1, 1, 2, 3, 4, 5], [0, 0, 1, 1, 1, 2, 2]))]
