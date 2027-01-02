@@ -1,7 +1,7 @@
-name: Verify per-input short slice advice and locked workspace
+name: Render per-input advice and compare Lite gap reports across recording durations
 on:
   push:
-    branches: [probe/lite-input-gaps-1277-20270102]
+    branches: [probe/lite-overlap-1278-20270102]
 permissions:
   contents: read
 env:
@@ -12,91 +12,106 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Install Linux development libraries
+        timeout-minutes: 6
         shell: bash
         run: |
-          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered/runs.rs
-          cd benches
-          python3 -B -m unittest test_lite_marker_context test_lite_input_marker test_lite_compare test_lite_player_return test_lite_retry_visibility test_lite_pause_retry test_lite_gap_markers test_compact_audio test_compact_source test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
+          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
+            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
+      - name: Check packet and lock reports
         shell: bash
-        timeout-minutes: 10
-        run: |
-          packages=(dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev)
-          if ! sudo timeout 70 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12 -o APT::Update::Error-Mode=any update -qq || ! sudo timeout 100 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y --no-install-recommends "${packages[@]}"; then
-            printf '%s\n' 'deb https://archive.ubuntu.com/ubuntu noble main universe' 'deb https://archive.ubuntu.com/ubuntu noble-updates main universe' 'deb https://security.ubuntu.com/ubuntu noble-security main universe' > "$RUNNER_TEMP/noble.list"
-            sudo timeout 120 apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/noble.list" -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::ForceIPv4=true update -qq
-            sources=(-o Dir::Etc::sourcelist="$RUNNER_TEMP/noble.list" -o Dir::Etc::sourceparts=-)
-          fi
-          sudo timeout 300 apt-get "${sources[@]}" -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
-      - name: Verify rejection transfers and saved history
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- graph::tail:: graph::rejections:: rejected_repeat_after_gap --test-threads=1
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording --bin desktop -- short_slice_tip latency_tip_requires_persistent_gaps_on_the_same_fixed_input --test-threads=1
-      - name: Check the isolated recorder diagnostic and the synthetic recorder
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-core --test mix_range_bound
-          python3 .github/cargo-check.py test --locked -p studio-core --lib -- input_trace_holds_512_ranges
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-
-
-      - name: Verify both native worker schedules
-        run: |
-          nice -n 5 python3 .github/cargo-check.py test --locked -p studio-platform --all-features --lib -- decline_nonzero_nice_without_adjusting_the_worker --ignored
-          python3 .github/cargo-check.py test --locked -p studio-platform --all-features --lib -- short_audio_slice_is_thread_local --ignored
-          python3 .github/cargo-check.py test --locked -p studio-cli --all-features --bin studio-cli -- manual_restart_advice_requires_a_typed_audio_failure
-      - name: Check native transfer formatting
-        if: always()
+        working-directory: benches
         run: |
           set -o pipefail
-          rustfmt --check --edition 2024 apps/studio-cli/src/audio_probe/graph/tail.rs backends/studio-platform/src/linux/audio/{failure,slice}.rs apps/studio-cli/src/audio_probe/graph/rejections.rs | tee "$RUNNER_TEMP/rustfmt" || {
-            head -55 "$RUNNER_TEMP/rustfmt" | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          }
+          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Build Lite with release optimizations
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- fixed_packet_lengths_exclude
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
 
-      - name: Inspect new timing lines
+          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Compare decoded Lite saves with the measured packet periods
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm -i \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          import traceback
+          from lite_compare import run
+          import os
+          errors=0
+          for n,late in ((128,False),(128,True),(512,True),(512,False)):
+              try:
+                  row=run(Path("/lite"),Path("/portal"),n,short_second=True,pause_short=late)
+                  result=[]
+                  for t in row["takes"]:
+                      d=t["decoded"]
+                      assert t["packets"]==[str(n)]*2
+                      assert d["segments"]==2
+                      result.append([d["pictures"],t["holes"],t["rejected_repeats"],t["recording_worker"]])
+                  print("::notice::check",n,late,row["slice_tip"],[e[:3] for e in result],row["slices"],flush=True)
+                  assert len(result)==2 and any(result[int(late)][1]) and row["slice_tip"]==late
+                  assert (sum(result[0][1][:2])-result[0][1][2])*result[1][0]!=(sum(result[1][1][:2])-result[1][1][2])*result[0][0]
+
+              except Exception as exc:
+                  errors+=1
+                  print("::error::pair",n,type(exc).__name__,str(exc)[:140],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" || failed=1
+          if test "$failed" -ne 0; then
+            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+            exit 1
+          fi
+
+      - name: Review edited test blocks
         if: always()
         run: |
           python3 - <<'PY'
           import subprocess as sp,difflib,pathlib
-          for name in ("crates/studio-core/tests/mix_range_bound.rs","apps/desktop/src/session.rs","apps/desktop/src/retry.rs","apps/studio-cli/src/main.rs","apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","apps/desktop/src/audio_report.rs","apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/audio_probe/graph.rs","apps/studio-cli/src/control.rs"):
+          for name in ("apps/desktop/src/retry.rs","apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","backends/studio-platform/examples/test_portal.rs"):
               before=pathlib.Path(name).read_text().splitlines()
               after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
               for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
                   if tag=="equal":continue
-                  if name.endswith("mix_range_bound.rs") or any(x in "\n".join(before[max(0,i-1):j+1]) for x in ("Greater overlap","[Some((a, b)), None]","let rise =","short_slice_tip","Mic gaps rose","Gap rates rose","Lite {name} tip","Input latency request rose","fn slice_private","control.linux_quantum_lock(), hold","latency_tip","let affected","let mut variants","previous.request, current.request","slice_failure","ShortSlice","slice_retry_requires","typed {","let Some(action) = action", "InheritedSlice","short_slice_tip", "shows_tip", "previous.worker_cpus_at_open", "Saved buffer gaps rose", "current.distinct", "comparable_packets", "fixed_packets_compare_worker", "u128::from(current.distinct", "First repeat dispatch", "Lite stopped dispatch", "queue_change", "first repeat dispatch", "DeliveryClock", "RepeatDispatch", "b.relative_to", "first_intervals", "return to first rejected repeat", "stopped interval", "fn check_repeat_interval", "copy_failure_audio", "Select source", "Return to first rejected repeat", "interval.is_some()", "first_repeat_timing", "graph_step:", "delivery_clock", "stream_step", "return to first rejected repeat", "impl std::fmt::Display for RepeatTiming")):
+                  if any(x in "\n".join(before[max(0,i-3):j+3]) for x in ("Lite {name} tip","let is_tip","let displayed","short_slice_tip","Gap rates rose","Input latency request rose","slice_private","SLICE_RETRY","slice_failure","Lite slice tip","first repeat dispatch", "Lite saved first dispatch", "RepeatDispatch", "first_intervals", "return to first rejected repeat", "Lite saved interval", "check_repeat_interval", "copy_failure_audio", "dequeue.is_some_and", "counts[", "interrupted audio clipboard", "let attempts", "COMPARE_CANCEL","cancelled_retry","retry_after_disconnect","preview.completed_segments", "archived", "Some(studio_recorder::Outcome::Cancelled)", "expected input loss")):
                       print("::notice::",name,i,repr(before[i:j]),repr(after[k:l]))
           PY
-      - name: Check the test portal format
-        if: always()
-        run: |
-          set -o pipefail
-          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs | tee "$RUNNER_TEMP/fmt" || { head -45 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'; exit 1; }

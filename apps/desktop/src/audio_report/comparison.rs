@@ -1316,6 +1316,23 @@ mod tests {
         b.worker_cpus = None;
         pair.current = Some(b);
         assert!(pair.short_slice_tip(recorder).is_none());
+
+        b.worker_cpus = Some(3);
+        b.holes = [32, 48];
+        pair.current = Some(b);
+        recorder.gap_comparison = pair;
+        let ctx = egui::Context::default();
+        let displayed = |app: &mut crate::Desktop| {
+            let output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            output
+                .shapes
+                .iter()
+                .filter(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == note))
+                .count()
+        };
+        assert_eq!(displayed(&mut app), 1);
+        app.recorder.short_audio_slice = false;
+        assert_eq!(displayed(&mut app), 0);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
