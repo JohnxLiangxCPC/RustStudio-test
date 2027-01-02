@@ -19,6 +19,20 @@ class PacketDuration(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     fixed_short_suggestions(bad, takes, (False, True), 960)
 
+    def test_fixed_packets_compare_only_changed_union_rates(self):
+        from lite_compare import packet_report
+        sizes = [("128", "128")]*4
+        counts = [48000, 96000]
+        inputs = [("128", "128", "128")]*2
+        raw = ("Lite recording scheduling 1000000000 10000000 3000000\n"
+               "Lite recording scheduling 2000000000 20000000 2000000\n")
+        delta = "Lite comparison After preview  ·  Audio thread CPU unchanged  ·  Runnable wait down 2.00 ms/s\n"
+        self.assertEqual(packet_report(raw+delta, sizes, counts, inputs), raw)
+        with self.assertRaises(ValueError):
+            packet_report(raw, sizes, counts, inputs)
+        inputs[1] = ("128", "128", "0")
+        self.assertEqual(packet_report(raw, sizes, counts, inputs), raw)
+
     def test_duration_and_wait_come_from_observed_inputs(self):
         from lite_compare import packet_report
         packets = [("128", "128")]*2+[("256", "256")]*2

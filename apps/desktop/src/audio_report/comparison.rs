@@ -340,7 +340,7 @@ fn change(old_len: u64, new_len: u64, before: u64, after: u64, scale: u32, unit:
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
+fn comparable_packets(previous: Saved, current: Saved) -> Option<(u64, u64)> {
     if previous.mode != current.mode
         || previous.request != current.request
         || previous.steady_requested != current.steady_requested
@@ -355,17 +355,27 @@ fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
         };
         (lo > 0 && lo == hi && mic == (lo, hi)).then_some(lo)
     };
-    let before = fixed(previous)?;
-    let after = fixed(current)?;
+    Some((fixed(previous)?, fixed(current)?))
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
+    let (before, after) = comparable_packets(previous, current)?;
     (before != after).then_some((before, after))
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn worker_change(previous: Saved, current: Saved) -> Option<String> {
-    if previous.short_audio_slice == current.short_audio_slice
-        && packet_change(previous, current).is_none()
-    {
-        return None;
+    if previous.short_audio_slice == current.short_audio_slice {
+        let (before, after) = comparable_packets(previous, current)?;
+        // With unchanged packets, compare scheduling only if the saved
+        // gap rate changed. Count overlap once and compare before rounding.
+        if before == after
+            && u128::from(previous.distinct()?) * u128::from(current.frames)
+                == u128::from(current.distinct()?) * u128::from(previous.frames)
+        {
+            return None;
+        }
     }
     // Never substitute lifetime counters when either post-preview sample is missing.
     let a = previous.recording_timing?;
@@ -1040,6 +1050,46 @@ mod tests {
         ] {
             assert!(packet_change(a, other).is_none());
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn fixed_packets_compare_worker_when_distinct_loss_rate_changes() {
+        use std::time::Duration;
+        use studio_platform::linux::audio::DispatchTiming;
+
+        let mut a = take(48_000, [128, 128], 128);
+        a.packets = [Some((128, 128)); 2];
+        let timing = DispatchTiming {
+            elapsed: Duration::from_secs(1),
+            runtime_ns: 10_000_000,
+            runnable_wait_ns: 2_000_000,
+            timeslices: 12,
+        };
+        a.recording_timing = Some(timing);
+        let mut b = Saved {
+            frames: 96_000,
+            shared: 0,
+            recording_timing: Some(DispatchTiming {
+                elapsed: Duration::from_secs(2),
+                ..timing
+            }),
+            ..a
+        };
+        assert!(worker_change(a, b).is_none());
+        b.shared = 128;
+        assert!(report(a, b).contains("After preview  ·  Audio thread CPU down 5.00 ms/s"));
+        assert!(report(b, a).contains("Runnable wait up 1.00 ms/s"));
+        assert!(!report(a, b).contains("Packet duration on both inputs"));
+        b.packets[1] = Some((128, 256));
+        assert!(worker_change(a, b).is_none());
+        b.packets = a.packets;
+        b.request = 480;
+        assert!(worker_change(a, b).is_none());
+        b.request = a.request;
+        b.recording_timing = None;
+        b.worker_timing = Some(timing);
+        assert!(worker_change(a, b).is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

@@ -223,7 +223,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     if (second_request == 960 and not hold_second and not hold_first
             and "Lite slice request 1" not in text):
-        text = packet_report(text, packets)
+        text = packet_report(text, packets, counts, inputs)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
     # Earlier clipboard reports have only the union and per-input changes.
     shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
@@ -457,14 +457,19 @@ def slice_report(text):
     return scheduling_change(text.replace(label+"\n", ""))
 
 
-def packet_report(text, packets):
+def packet_report(text, packets, counts=(), inputs=()):
     """Check a common, fixed packet duration on both inputs before comparing rates."""
     if len(packets) != 4:
         raise ValueError("incomplete packet ranges")
     before, after = packets[0][0], packets[2][0]
-    if (before == after or packets != [(before, before)]*2+[(after, after)]*2
-            or not min(int(before), int(after))):
+    if packets != [(before, before)]*2+[(after, after)]*2 or not min(int(before), int(after)):
         return text
+    if before == after:
+        if len(counts) != 2 or len(inputs) != 2 or min(counts) <= 0:
+            return text
+        rates = [Fraction(int(system)+int(mic)-int(shared), frames)
+                 for (system, mic, shared), frames in zip(inputs, counts, strict=True)]
+        return scheduling_change(text) if rates[0] != rates[1] else text
 
     def label(size):
         return f"{size} frames ({int(size)/48:.2f} ms)"
