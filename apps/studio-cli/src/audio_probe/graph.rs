@@ -15,15 +15,33 @@ use std::time::{Duration, Instant};
 use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
 use studio_platform::linux::audio::{
     DispatchKey, DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, NativePollTiming,
-    Packet,
+    Packet, QueueDepth,
 };
 
 const MAX_GAPS: usize = 64;
 
 #[derive(Clone, Copy, Default)]
-struct Native {
-    queue: studio_platform::linux::audio::QueueDepth,
+struct QueueSnapshot {
     available: u32,
+    depth: QueueDepth,
+}
+
+impl std::fmt::Display for QueueSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{}/{}/{}",
+            self.available,
+            self.depth.queued_buffers,
+            self.depth.queued_size,
+            self.depth.buffered_frames
+        )
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Native {
+    queue: QueueSnapshot,
     reasons: GapReasons,
     empty_span: EmptySpan,
 }
@@ -1150,8 +1168,10 @@ impl Stats {
     pub(super) fn observe_packet(&mut self, packet: &Packet<'_>, delivered: Instant, consumed: u64) {
         let current = Boundary {
             native: Native {
-                queue: packet.queue,
-                available: packet.available,
+                queue: QueueSnapshot {
+                    depth: packet.queue,
+                    available: packet.available,
+                },
                 reasons: packet.reasons,
                 empty_span: packet.empty_span,
             },
@@ -1804,20 +1824,15 @@ impl Stats {
                     out,
                     "{name} gap native: {index} packet {} driver {driver}, available {} to {}, discontinuity {} to {}, reasons {} to {}, empty ",
                     interval.packet,
-                    before.available,
-                    after.available,
+                    before.queue.available,
+                    after.queue.available,
                     before.reasons.marked(),
                     after.reasons.marked(),
                     before.reasons,
                     after.reasons,
                 )?;
                 write_empty_span(out, after.empty_span, interval.first_missing)?;
-                let depth = |p: Native| {
-                    format!(
-                        "{}/{}/{}/{}",
-                        p.available, p.queue.queued_buffers, p.queue.queued_size, p.queue.buffered_frames
-                    )
-                };
+                let depth = |p: Native| p.queue.to_string();
                 writeln!(
                     out,
                     "{name} gap queue: {index} prior {}, next {}, successor {}",
