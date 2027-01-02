@@ -47,6 +47,12 @@ def verify(text):
                 or sample.get("windows") != dict(open=readable, occupied=0, unavailable=unavailable,
                                                  intact=int(not consumed))):
             raise ValueError(f"inconsistent repeat coverage at {key}")
+        snapshot = dict(packet=3, frames=128, intact=not consumed,
+                        gap=dict(open=readable, occupied=0, passed=unavailable, expired=0, pending=0),
+                        returned=dict(equal=0, different=readable, passed=unavailable, expired=0,
+                                      holes=0, pending=0))
+        if sample.get("snapshots") != dict(rows=[snapshot], omitted=0):
+            raise ValueError(f"incorrect mixer cursor at rejection at {key}")
     if expected:
         raise ValueError("incomplete mixer replay")
     return len(markers)

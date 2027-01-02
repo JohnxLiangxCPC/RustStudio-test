@@ -46,6 +46,7 @@ impl Mixer {
     fn new() -> Self {
         let mut m = Self::default();
         m.stats.dispatch.graph.enable_trace();
+        m.stats.dispatch.repeat_windows.enable_trace();
         m.stats.dispatch.rejected = Some(RejectionStats::default());
         m.buffers[1].push(0, &[MIC; WINDOW], false).unwrap();
         m.push(0, 0, GAP - SIZE);
@@ -78,6 +79,7 @@ impl Mixer {
         println!("{}", late_summary("system", self.buffers[0].late_frames()));
         for line in std::str::from_utf8(&summary).unwrap().lines() {
             if line.starts_with("system rejected repeat")
+                || line.starts_with("system repeat snapshot")
                 || line.starts_with("system clock rejection")
                 || line.starts_with("system gap ")
             {
