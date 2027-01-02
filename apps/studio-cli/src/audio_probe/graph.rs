@@ -1272,8 +1272,14 @@ impl Stats {
             .trace
             .as_ref()
             .and_then(|_| current.scheduler_since(&prior));
-        if let Some(timing) = scheduler {
-            self.rejections.note_dispatch(self.packets - 1, timing);
+        if self.trace.is_some() {
+            self.rejections.note_transfer(
+                self.packets - 1,
+                &prior,
+                &current,
+                poll.as_ref(),
+                scheduler,
+            );
         }
         let wait_ns = scheduler.map(|timing| timing.runnable_wait_ns);
         let predecessor = if self

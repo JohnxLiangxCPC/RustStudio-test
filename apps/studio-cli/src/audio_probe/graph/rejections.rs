@@ -18,6 +18,66 @@ fn coverage(span: Range<u64>, recording: &Range<u64>, losses: &[Range<u64>]) -> 
     (end - start, missing)
 }
 
+// Only relative measurements from the existing capture samples are kept.
+// A callback may be absent for two packets from the same worker dispatch.
+#[derive(Clone, Copy)]
+struct Transfer {
+    dequeue: u64,
+    delivery: u64,
+    hold: u64,
+    producer: u64,
+    consumer: u64,
+    callback: Option<u64>,
+    wait: Option<u64>,
+    same_dispatch: bool,
+}
+
+impl Transfer {
+    fn between(
+        prior: &Boundary,
+        next: &Boundary,
+        poll: Option<&super::NativePollTiming>,
+        timing: Option<DispatchTiming>,
+    ) -> Option<Self> {
+        let ns = |end: super::Instant, start| {
+            u64::try_from(end.checked_duration_since(start)?.as_nanos()).ok()
+        };
+        let same_dispatch = next.dispatch == prior.dispatch;
+        let callback = poll.filter(|_| !same_dispatch).and_then(|p| {
+            let at = p.until_first_process?.checked_add(p.input_after_first?)?;
+            u64::try_from(p.until_dequeue.checked_sub(at)?.as_nanos()).ok()
+        });
+        Some(Self {
+            dequeue: ns(next.dequeued, prior.dequeued)?,
+            delivery: ns(next.delivered, prior.delivered)?,
+            hold: ns(next.requeued, next.dequeued)?,
+            producer: ns(next.dispatch, next.requeued)?,
+            consumer: ns(next.delivered, next.dispatch)?,
+            callback,
+            wait: timing.map(|s| s.runnable_wait_ns),
+            same_dispatch,
+        })
+    }
+
+    fn write(out: &mut impl Write, sample: Option<Self>) -> io::Result<()> {
+        let Some(t) = sample else {
+            return write!(out, "unavailable");
+        };
+        write!(
+            out,
+            "dequeue {} delivery {} hold {} producer {} consumer {} same dispatch {} callback ",
+            t.dequeue, t.delivery, t.hold, t.producer, t.consumer, t.same_dispatch
+        )?;
+        for (label, value) in [("", t.callback), (" wait ", t.wait)] {
+            match value {
+                Some(ns) => write!(out, "{label}{ns}")?,
+                None => write!(out, "{label}unavailable")?,
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Rejection {
     packet: u64,
     first: u64,
@@ -25,6 +85,7 @@ struct Rejection {
     cycle: u64,
     prior: Option<(u64, u64, u64)>,
     dispatch: Option<DispatchTiming>,
+    transfers: [Option<Transfer>; 2],
     reasons: GapReasons,
     empty: EmptySpan,
 }
@@ -32,7 +93,8 @@ struct Rejection {
 #[derive(Default)]
 pub(super) struct Trace {
     previous: Option<(u64, u64, u64, u64)>,
-    pending: Option<(u64, DispatchTiming)>,
+    pending: Option<(u64, Option<DispatchTiming>, Option<Transfer>)>,
+    last_transfer: Option<Transfer>,
     rows: Vec<Rejection>,
     omitted: u64,
     omitted_frames: u128,
@@ -48,16 +110,29 @@ impl Trace {
 
     // The clock decision arrives after the dispatch measurement. Do not
     // retain the full native sample or read the scheduler a second time.
-    pub(super) fn note_dispatch(&mut self, packet: u64, timing: DispatchTiming) {
-        self.pending = Some((packet, timing));
+    pub(super) fn note_transfer(
+        &mut self,
+        packet: u64,
+        prior: &Boundary,
+        next: &Boundary,
+        poll: Option<&super::NativePollTiming>,
+        timing: Option<DispatchTiming>,
+    ) {
+        if self.rows.len() < MAX_GAPS {
+            self.pending = Some((packet, timing, Transfer::between(prior, next, poll, timing)));
+        }
     }
 
     pub(super) fn observe(&mut self, packet: u64, accepted: bool, edge: &Boundary) {
-        let pending = self.pending.take();
+        let pending = self.pending.take().filter(|p| p.0 == packet);
         let cycle = edge.graph.cycle;
         let previous = self
             .previous
             .replace((packet, edge.first, cycle, edge.frames));
+        let adjacent = previous.is_some_and(|p| packet.checked_sub(1) == Some(p.0));
+        let current = pending.and_then(|p| p.2).filter(|_| adjacent);
+        let before = self.last_transfer.filter(|_| adjacent);
+        self.last_transfer = current;
         if accepted {
             return;
         }
@@ -66,18 +141,17 @@ impl Trace {
             self.omitted_frames += u128::from(edge.frames);
             return;
         }
-        let prior = previous.and_then(|(number, first, tick, frames)| {
-            (packet.checked_sub(1) == Some(number)).then_some((first, tick, frames))
-        });
+        let prior = previous
+            .filter(|_| adjacent)
+            .map(|(_, first, tick, frames)| (first, tick, frames));
         self.rows.push(Rejection {
             packet,
             first: edge.first,
             frames: edge.frames,
             cycle,
             prior,
-            dispatch: pending.and_then(|(index, timing)| {
-                (index == packet && prior.is_some()).then_some(timing)
-            }),
+            dispatch: pending.and_then(|p| p.1).filter(|_| adjacent),
+            transfers: [before, current],
             reasons: edge.native.reasons,
             empty: edge.native.empty_span,
         });
@@ -258,6 +332,15 @@ impl Trace {
             )?;
             write!(out, "{name} rejection dispatch: packet {}, ", row.packet)?;
             super::write_scheduler(out, row.dispatch)?;
+            write!(
+                out,
+                "{name} rejection transfers ns: packet {}, prior ",
+                row.packet
+            )?;
+            Transfer::write(out, row.transfers[0])?;
+            write!(out, ", current ")?;
+            Transfer::write(out, row.transfers[1])?;
+            writeln!(out)?;
         }
         Ok(())
     }
@@ -300,6 +383,50 @@ mod tests {
     }
 
     #[test]
+    fn rejection_transfers_preserve_callback_delivery_and_batch_boundaries() {
+        use std::time::Duration;
+        let ns = Duration::from_nanos;
+        let mut trace = Trace::enabled();
+        let mut edge = Stats::test_boundary(clock(128), 128, 128);
+        let poll = super::super::NativePollTiming {
+            poll_request_ms: 10,
+            intervening_polls: 0,
+            intervening_time: None,
+            intervening_work: None,
+            before_final_poll: ns(30),
+            previous_publication: None,
+            until_dequeue: ns(70),
+            until_first_process: Some(ns(20)),
+            first_process_cpu: None,
+            phases: None,
+            input_after_first: Some(ns(13)),
+        };
+        trace.observe(0, true, &edge);
+        let prior = edge;
+        edge.dequeued += ns(100);
+        edge.requeued += ns(105);
+        edge.dispatch += ns(140);
+        edge.delivered += ns(151);
+        trace.note_transfer(1, &prior, &edge, Some(&poll), None);
+        trace.observe(1, true, &edge);
+        let prior = edge;
+        edge.dequeued += ns(20);
+        edge.requeued += ns(18);
+        edge.delivered += ns(1);
+        trace.note_transfer(2, &prior, &edge, None, None);
+        trace.observe(2, false, &edge);
+        let mut out = Vec::new();
+        trace.write(&mut out, "system", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(concat!(
+            "system rejection transfers ns: packet 2, prior dequeue 100 delivery 151 hold 5 ",
+            "producer 35 consumer 11 same dispatch false callback 37 wait unavailable, ",
+            "current dequeue 20 delivery 1 hold 3 producer 17 consumer 12 same dispatch true ",
+            "callback unavailable wait unavailable"
+        )));
+    }
+
+    #[test]
     fn rejection_uses_only_its_own_adjacent_dispatch() {
         let mut trace = Trace::enabled();
         let edge = Stats::test_boundary(clock(128), 128, 128);
@@ -310,17 +437,23 @@ mod tests {
             timeslices: 2,
         };
         trace.observe(0, true, &edge);
-        trace.note_dispatch(1, timing);
+        trace.note_transfer(1, &edge, &edge, None, Some(timing));
         trace.observe(1, false, &edge);
-        trace.note_dispatch(2, timing);
+        trace.note_transfer(2, &edge, &edge, None, Some(timing));
         trace.observe(2, true, &edge);
         trace.observe(3, false, &edge);
-        trace.note_dispatch(3, timing);
+        trace.note_transfer(3, &edge, &edge, None, Some(timing));
         trace.observe(4, false, &edge);
-        trace.note_dispatch(6, timing);
+        trace.note_transfer(6, &edge, &edge, None, Some(timing));
         trace.observe(6, false, &edge);
         assert_eq!(trace.rows[0].dispatch, Some(timing));
         assert!(trace.rows[1..].iter().all(|row| row.dispatch.is_none()));
+        assert!(trace.rows[0].transfers[0].is_none());
+        assert!(trace.rows[1].transfers[0].is_some());
+        assert!(trace.rows[1].transfers[1].is_none());
+        for row in &trace.rows[2..] {
+            assert!(row.transfers.iter().all(Option::is_none));
+        }
         let mut out = Vec::new();
         trace.write(&mut out, "system", 0).unwrap();
         let text = String::from_utf8(out).unwrap();
