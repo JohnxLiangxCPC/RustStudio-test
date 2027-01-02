@@ -1,7 +1,7 @@
-name: Test actual latency selection and both comparison advice paths
+name: Verify single and paired Lite actions on microphone or encoder changes
 on:
   push:
-    branches: [probe/compare-latency-1291-20270102]
+    branches: [probe/refresh-audio-actions-1292-20270102]
 permissions:
   contents: read
 env:
@@ -53,7 +53,7 @@ jobs:
       - name: Verify rejection transfers and saved history
         run: |
           python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-wait-trace --lib -- numbered::runs:: graph::tail:: graph::rejections:: rejected_repeat_after_gap --test-threads=1
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording --bin desktop -- audio_report:: --test-threads=1
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording --bin desktop -- audio_report:: audio_setting_changes_clear_pending_latency_action --test-threads=1
       - name: Check the isolated recorder diagnostic and the synthetic recorder
         run: |
           python3 .github/cargo-check.py test --locked -p studio-core --test mix_range_bound
@@ -87,12 +87,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import subprocess as sp,difflib,pathlib
-          for name in ("crates/studio-core/tests/mix_range_bound.rs","apps/desktop/src/session.rs","apps/desktop/src/retry.rs","apps/studio-cli/src/main.rs","apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","apps/desktop/src/audio_report.rs","apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/audio_probe/graph.rs","apps/studio-cli/src/control.rs"):
+          for name in ("crates/studio-core/tests/mix_range_bound.rs","apps/desktop/src/session.rs","apps/desktop/src/audio_report/steady.rs","apps/desktop/src/retry.rs","apps/studio-cli/src/main.rs","apps/desktop/src/audio_report/comparison.rs","apps/desktop/src/repeat.rs","apps/desktop/src/audio_report.rs","apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/audio_probe/graph.rs","apps/studio-cli/src/control.rs"):
               before=pathlib.Path(name).read_text().splitlines()
               after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
               for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
                   if tag=="equal":continue
-                  if name.endswith("mix_range_bound.rs") or any(x in "\n".join(before[max(0,i-1):j+1]) for x in ("advice_pair","saves_until_advice","restart_advice","let slice = |r:","audio_advice_needs","let same =","scaled.holes","Equal combined rates","Greater overlap","[Some((a, b)), None]","let rise =","short_slice_tip","Mic gaps rose","Gap rates rose","Lite {name} tip","Input latency request rose","fn slice_private","control.linux_quantum_lock(), hold","latency_tip","let affected","let mut variants","previous.request, current.request","slice_failure","ShortSlice","slice_retry_requires","typed {","let Some(action) = action", "InheritedSlice","short_slice_tip", "shows_tip", "previous.worker_cpus_at_open", "Saved buffer gaps rose", "current.distinct", "comparable_packets", "fixed_packets_compare_worker", "u128::from(current.distinct", "First repeat dispatch", "Lite stopped dispatch", "queue_change", "first repeat dispatch", "DeliveryClock", "RepeatDispatch", "b.relative_to", "first_intervals", "return to first rejected repeat", "stopped interval", "fn check_repeat_interval", "copy_failure_audio", "Select source", "Return to first rejected repeat", "interval.is_some()", "first_repeat_timing", "graph_step:", "delivery_clock", "stream_step", "return to first rejected repeat", "impl std::fmt::Display for RepeatTiming")):
+                  if name.endswith("mix_range_bound.rs") or any(x in "\n".join(before[max(0,i-1):j+1]) for x in ("latest_settings_match","restart_audio_advice","audio_setting_changes_clear","advice_pair","saves_until_advice","restart_advice","let slice = |r:","audio_advice_needs","let same =","scaled.holes","Equal combined rates","Greater overlap","[Some((a, b)), None]","let rise =","short_slice_tip","Mic gaps rose","Gap rates rose","Lite {name} tip","Input latency request rose","fn slice_private","control.linux_quantum_lock(), hold","latency_tip","let affected","let mut variants","previous.request, current.request","slice_failure","ShortSlice","slice_retry_requires","typed {","let Some(action) = action", "InheritedSlice","short_slice_tip", "shows_tip", "previous.worker_cpus_at_open", "Saved buffer gaps rose", "current.distinct", "comparable_packets", "fixed_packets_compare_worker", "u128::from(current.distinct", "First repeat dispatch", "Lite stopped dispatch", "queue_change", "first repeat dispatch", "DeliveryClock", "RepeatDispatch", "b.relative_to", "first_intervals", "return to first rejected repeat", "stopped interval", "fn check_repeat_interval", "copy_failure_audio", "Select source", "Return to first rejected repeat", "interval.is_some()", "first_repeat_timing", "graph_step:", "delivery_clock", "stream_step", "return to first rejected repeat", "impl std::fmt::Display for RepeatTiming")):
                       print("::notice::",name,i,repr(before[i:j]),repr(after[k:l]))
           PY
       - name: Check the test portal format

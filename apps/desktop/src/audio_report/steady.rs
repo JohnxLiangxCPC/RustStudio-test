@@ -233,6 +233,13 @@ mod tests {
         assert!(!app.recorder.hold_period);
         assert!(!visible(&mut app));
         assert_eq!(app.audio_report(), saved);
+        app.recorder.hold_period = true;
+        assert!(visible(&mut app));
+        app.recorder.keep_microphone(true);
+        assert!(!visible(&mut app));
+        app.recorder.keep_microphone(false);
+        assert!(!visible(&mut app));
+        assert_eq!(app.audio_report(), saved);
     }
 
     #[test]

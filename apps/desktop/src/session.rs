@@ -274,10 +274,16 @@ impl Recorder {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    fn restart_audio_advice(&mut self) {
+        self.latency_suggestion = None;
+        self.gap_comparison.restart_advice();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub fn set_hardware(&mut self, hardware: Option<Backend>) {
         if self.job.is_none() && self.hardware != hardware {
             self.hardware = hardware;
-            self.gap_comparison.restart_advice();
+            self.restart_audio_advice();
             self.failed_hardware = None;
             self.rate_failure = None;
             self.suggested_profile = None;
@@ -302,7 +308,7 @@ impl Recorder {
         if self.job.is_none() && keep != self.microphone.is_some() {
             self.microphone = keep.then(Default::default);
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-            self.gap_comparison.restart_advice();
+            self.restart_audio_advice();
             if self.failed_microphone_pin {
                 self.failed_microphone_pin = false;
                 self.retry_hint = Some("Check the current default microphone before retrying.");
@@ -1253,6 +1259,26 @@ mod tests {
         assert!(selected.upgrade().is_none());
         recorder.keep_microphone(true);
         assert!(!recorder.fixed_microphone().unwrap().is_bound());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn audio_setting_changes_clear_pending_latency_action_without_applying_it() {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024};
+
+        let mut recorder = Recorder::default();
+        recorder.set_audio_latency(Frames960);
+        recorder.latency_suggestion = Some(Frames1024);
+        recorder.keep_microphone(false);
+        recorder.set_hardware(None);
+        assert_eq!(recorder.latency_suggestion, Some(Frames1024));
+        recorder.keep_microphone(true);
+        assert!(recorder.latency_suggestion.is_none());
+        recorder.latency_suggestion = Some(Frames1024);
+        recorder.set_hardware(Some(Backend::Nvenc));
+        assert!(recorder.latency_suggestion.is_none());
+        assert!(recorder.fixed_microphone().is_some());
+        assert_eq!(recorder.audio_latency(), Frames960);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

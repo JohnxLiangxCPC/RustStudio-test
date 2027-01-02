@@ -254,6 +254,11 @@ impl Comparison {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(crate) fn latest_settings_match(&self) -> bool {
+        self.saves_until_advice < 2
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     fn advice_pair(&self) -> Option<(Saved, Saved)> {
         self.pair().filter(|_| self.saves_until_advice == 0)
     }
@@ -1270,7 +1275,9 @@ mod tests {
         assert!(recorder.gap_comparison.pair().is_some());
         recorder.short_audio_slice = true;
         let slice = |r: &crate::Recorder| r.gap_comparison.short_slice_tip(r);
+        assert!(!recorder.gap_comparison.latest_settings_match());
         recorder.gap_comparison.push(Some(shorter));
+        assert!(recorder.gap_comparison.latest_settings_match());
         assert!(slice(recorder).is_none());
         recorder.gap_comparison.push(Some(raised));
         recorder.gap_comparison.push(Some(shorter));
