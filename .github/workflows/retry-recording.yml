@@ -1,7 +1,7 @@
-name: Compare one and two external x264 threads with fixed capture settings
+name: Check reverse order encoder loads and native rejections in packet-only recordings
 on:
   push:
-    branches: [probe/encoder-thread-count-1042-20270102]
+    branches: [probe/reverse-encoder-threads-1043-20270102]
 permissions:
   contents: read
 env:
@@ -83,7 +83,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for threads in 2 1 1 2; do
+              for threads in 1 2 2 1; do
                 export ENCODER_THREADS=$threads
                 setting=128-30
                 fps=${setting#*-}
@@ -123,7 +123,18 @@ jobs:
                   gaps=r["packets"][route]["gaps"]
                   seen=[g["dispatch"].get("iteration") for g in gaps]
                   assert all(not x or x["request_ms"]==10 for x in seen)
+              from collections import Counter
+              from fixture_admission import distinct
+              def review(k):
+                  trace=r["rejections"][k]
+                  assert not trace["omitted"]
+                  track=r["packets"][k]
+                  gaps=Counter((g["frames"],g["empty"]) for g in track["gaps"])
+                  hits=distinct(trace["rows"],track["mix_returns"])
+                  for item in trace["rows"]:
+                      assert item["mix_overlap"]==distinct([item],track["mix_returns"])["missing"]
+                  return [dict(gaps),hits,sum(x["start_step"]==0 for x in trace["rows"])]
               p=r["priority"]
-              assert p["requested_threads"]==(2,1,1,2)[num-1]
-              print("::notice::cost",num,[p[k] for k in ("requested_threads","threads","active","frames","cpu_ns","wait_ns","inner_ns")],r["capture_schedule"],[len(r["rejections"][k]["rows"]) for k in ("system","microphone")])
+              assert p["requested_threads"]==(1,2,2,1)[num-1]
+              print("::notice::cost",num,[p[k] for k in ("requested_threads","threads","active","frames","cpu_ns","wait_ns","inner_ns")],r["capture_schedule"],[len(r["rejections"][k]["rows"]) for k in ("system","microphone")],r["double_clocks"],[review(k) for k in ("system","microphone")])
           PY
