@@ -168,6 +168,37 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(read(step=2).state, "disconnected")
         self.assertEqual(read(flags=2).state, "unavailable")
 
+    def test_gap_start_uses_prior_dispatch_and_the_input_specific_callback(self):
+        text = """system gap buffer: 0 prior 144 frames held 50 ns, next dequeue 6000550 ns after return
+system gap handoff: 0 prior producer 50 ns consumer 0 ns, next held 0 ns producer 0 ns consumer 0 ns
+system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 6000400 ns, first callback 6000200 ns, callback relative to cycle 200 to 202 ns, input after first 100 ns, CPU before callback 100 ns, SPA before/wait/after 10/6000180/10 ns, CPU 10/80/10 ns"""
+        edge = dict(before=144, after=432, wait_ns=0)
+        compact.wait_classes(text, "system", [edge], 1)
+        cycles = [dict(sequence=i, stamp=i*3_000_000, flags=0) for i in range(5)]
+        def at(i, driver, source):
+            cycles[i].update(driver_observation=dict(status="triggered", signal=driver),
+                             followers=dict(node=dict(status="triggered", signal=source)))
+        at(1, 1, 2)
+        def observe(offset, other=3_000_000):
+            at(2, 3_000_000+offset, 3_000_000+other)
+            return compact.gap_start(cycles, (1, 1, 3, 3), "node", edge)
+        for delay, stage in ((-101, "before_dispatch"), (-100, "uncertain"), (-98, "before_poll"),
+                             (0, "uncertain"), (2, "before_wait"), (12, "in_wait"),
+                             (6000192, "after_wait"), (6000202, "before_input"),
+                             (6000302, "in_callback"), (6000402, "after_dequeue")):
+            self.assertEqual(observe(delay), (stage, "in_wait"))
+        self.assertEqual(observe(2, -2999998).input, "same")
+        self.assertEqual(observe(2, -2999999).input, "reversed")
+        del edge["return_poll"]["spa_phases"]
+        self.assertEqual(observe(100).input, "in_poll")
+        cycles[2]["flags"] = 2
+        self.assertEqual(observe(100).driver, "unavailable")
+        cycles[2]["stamp"] += 30_000
+        self.assertEqual(observe(100).driver, "no_start")
+        del edge["return_poll"]
+        self.assertEqual(observe(100).driver, "no_timing")
+        self.assertEqual(compact.gap_start(cycles, None, "node", edge).driver, "unmatched")
+
     def test_next_signal_uses_both_clock_bounds_and_separate_driver_and_input_times(self):
         stamp = 6_000_000
         def cycle(i, time):

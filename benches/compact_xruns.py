@@ -24,6 +24,7 @@ def wait_classes(text, name, edges, detailed):
                 zip(edges[:detailed], timing, spans, lines, strict=True)):
             poll = native_poll_timing(line, name, i, span)
             edge["callback"] = callback_window(poll, prior)
+            edge["return_poll"] = poll
 
 
 def check_return_transfer(edge, prior):
@@ -531,6 +532,80 @@ def prior_activation(history, index, node, edge):
     return PriorActivation("overlap" if finish > new else "ordered", phase, keep)
 
 
+GapStart = namedtuple("GapStart", "driver input")
+
+
+def gap_start(history, span, node, edge):
+    """Locate the first missing tick's signals on the prior dispatch to return timeline."""
+    from pipewire_cycles import cycle_reference_ns
+
+    def absent(reason):
+        return GapStart(reason, reason)
+
+    if span is None:
+        return absent("unmatched")
+    sample = edge.get("callback")
+    poll = edge.get("return_poll")
+    if not sample or not poll:
+        return absent("no_timing")
+    first, _, _, last = span
+    start = first+1
+    expected = edge["before"]+sample["prior_frames"]
+    if (start >= last or ticks(history[start]["stamp"]) != expected
+            or ticks(history[start+1]["stamp"]) <= expected):
+        return absent("no_start")
+    previous, current = history[first], history[start]
+    if any(recovery_flag(c) is not False for c in (previous, current)):
+        return absent("unavailable")
+
+    # All offsets below are relative to the final poll entry. Intervening
+    # iterations belong to the interval before that entry, not the SPA wait.
+    low, high = sample["from_reference_ns"]
+    until = poll["until_dequeue_ns"]
+    first_callback = poll["until_first_process_ns"]
+    local = until-sample["to_dequeue_ns"]
+    before = poll["before_final_poll_ns"]
+    if (low > high or not 0 <= first_callback <= local <= until
+            or local-first_callback != sample["after_first_ns"]
+            or before+until > edge["intervals_ns"][0]):
+        raise ValueError("inconsistent gap start timeline")
+    reference = cycle_reference_ns(edge["after"])+low-local
+    phases = poll.get("spa_phases")
+
+    def stage(offset):
+        if offset < -before:
+            return "before_dispatch"
+        if offset < 0:
+            return "before_poll"
+        if offset < first_callback:
+            if phases is None:
+                return "in_poll"
+            wait = phases["before"]["wall_ns"]
+            if offset < wait:
+                return "before_wait"
+            if offset < wait+phases["wait"]["wall_ns"]:
+                return "in_wait"
+            return "after_wait"
+        if offset < local:
+            return "before_input"
+        if offset < until:
+            return "in_callback"
+        return "after_dequeue"
+
+    def locate(route):
+        older = node_observation(previous, route)[2]
+        signal = node_observation(current, route)[2]
+        if older is None or signal is None:
+            return "no_signal"
+        if signal <= older:
+            return "same" if signal == older else "reversed"
+        offset = signal-reference
+        result = stage(offset)
+        return result if stage(offset-(high-low)) == result else "uncertain"
+
+    return GapStart(locate(None), locate(node))
+
+
 NextSignal = namedtuple("NextSignal", "driver input")
 
 
@@ -818,6 +893,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["return_wake"] = return_wake(history[span[3]] if unique else None, node, edge)
         edge["wake_follow"] = follow_return(history, span[3] if unique else None, node, edge)
         edge["prior_activation"] = prior_activation(history, span[3] if unique else None, node, edge)
+        edge["gap_start"] = gap_start(history, span if unique else None, node, edge)
         edge["next_signal"] = next_signal(history, span[3] if unique else None, node, edge)
         edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
@@ -1077,7 +1153,7 @@ def shared_losses(tracks, ranges):
             indices = part[name]["gaps"]
             gap = tracks[name]["gaps"][indices[0]] if len(indices) == 1 else {}
             evidence.append(tuple((field, gap[field]) for field in
-                                  ("return_wake", "wake_follow", "prior_activation", "next_signal")
+                                  ("return_wake", "wake_follow", "prior_activation", "next_signal", "gap_start")
                                   if gap.get(field) is not None))
         key = sw, sx, mw, mx, same, source, timing, tuple(evidence)
         groups[key] += part["frames"]
