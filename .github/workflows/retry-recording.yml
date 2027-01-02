@@ -1,7 +1,7 @@
-name: Compare 10 and 2 ms poll limits on the same private capture graph
+name: Reverse the two poll limits and count timeouts before native returns
 on:
   push:
-    branches: [probe/poll-crossover-1030-20270102]
+    branches: [probe/reverse-poll-order-1031-20270102]
 permissions:
   contents: read
 env:
@@ -93,7 +93,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for ms in 10 2 2 10; do
+              for ms in 2 10 10 2; do
                 export TEST_POLL_MS=$ms
                 setting=128-30
                 fps=${setting#*-}
@@ -128,7 +128,7 @@ jobs:
                   retained[name]=[ [x["packet"],x["gap"],x["returned"],x["intact"]] for x in report.get("snapshots",{}).get("rows",[]) ]
               print("::notice::poll",num,r.get("test_limit"),r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("test_schedule"),r.get("shared_callbacks"),r.get("rejected_mix"))
               try:
-                  assert r["test_limit"][0]==(10,2,2,10)[num-1]
+                  assert r["test_limit"][0]==(2,10,10,2)[num-1]
                   assert r["test_schedule"]["inner_ns"]>55000000000
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
                   assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
@@ -153,6 +153,28 @@ jobs:
                       for key in ("callbacks","empty","final_wait","next_wait","handoff","xruns","queues"):
                           assert sum(k for field,_,k in result["groups"] if field==key)==result["states"].get("compared",0)
                   assert sum(seen["repeat_skips"]["states"].values())==len(r["repeat_mix"]["system"])
+                  clocks=r["cycles"] if r["stage"]=="complete" else r["packets"]
+                  for route in ("system","microphone"):
+                      import collections
+                      events=collections.Counter()
+                      for gap in clocks[route]["gaps"]:
+                          d=gap["dispatch"]
+                          n=d.get("intervening")
+                          counts=d.get("counts")
+                          if n==0:
+                              label="none"
+                          elif counts is None:
+                              label="unknown"
+                          elif counts["with_callback"]:
+                              label="audio"
+                          elif counts["timeouts"]:
+                              label="timeout_only" if counts["timeouts"]==n else "timeout_and_other"
+                          else:
+                              label="other"
+                          wait=(d.get("poll_ns") or {}).get("wait")
+                          excess="unknown" if wait is None else "above" if wait>r["test_limit"][0]*10**6 else "within"
+                          events[label+"_"+excess]+=1
+                      print("::notice::events",num,route,dict(events),retained[route][:2])
                   data=audit(r)
                   for name in ("system","microphone"):
                       result=data[name]
