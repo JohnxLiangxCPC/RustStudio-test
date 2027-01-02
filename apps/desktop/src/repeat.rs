@@ -186,6 +186,20 @@ pub(super) fn check(
             };
             assert!(tips.next().is_none());
             println!("Lite steady suggestion {route}");
+            let mut short = report
+                .lines()
+                .filter_map(|s| s.strip_prefix("Last save had gaps. "));
+            let route = match short.next() {
+                None => 0,
+                Some(s) if s.starts_with("Both inputs ") || s.contains(" and the microphone at ") => {
+                    3
+                }
+                Some(s) if s.starts_with("System audio ") => 1,
+                Some(s) if s.starts_with("The microphone ") => 2,
+                _ => panic!("unexpected fixed-packet suggestion"),
+            };
+            assert!(short.next().is_none());
+            println!("Lite fixed short suggestion {route}");
         }
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));

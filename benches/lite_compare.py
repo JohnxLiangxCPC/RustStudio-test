@@ -401,6 +401,17 @@ def read_slice(task, proc, portal, cli):
                 leader_ns=parse((task.parents[2]/"sched").read_text()))
 
 
+def fixed_short_suggestions(text, takes, held, second_request):
+    """The controlled pause keeps both links active at one negotiated packet size."""
+    tips = re.findall(r"^Lite fixed short suggestion ([0-3])$", text, re.M)
+    for take, tip, steady, request in zip(takes, tips, held, (960, second_request), strict=True):
+        expected = sum(1 << i for i, (loss, size) in enumerate(zip(take["holes"][:2], take["packets"], strict=True))
+                       if steady and loss and size.isdecimal() and 0 < int(size) < request)
+        if int(tip) != expected:
+            raise ValueError("fixed short packet suggestion disagrees with saved holes")
+        take["fixed_short_tip"] = expected
+
+
 def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None, trace=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
@@ -520,6 +531,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 raise ValueError("playback advice disagrees with the saved period request")
         if row.get("pause_held") and not row["takes"][1]["advice"][1]:
             raise ValueError("did not exercise steady period advice")
+        if row.get("pause_held"):
+            fixed_short_suggestions(text, row["takes"], held, row.get("second_request", 960))
     if "middle_period" in row:
         verify_return(text, row["lite_compare"], row["middle_period"], row["takes"], hold_first=held[0])
         if row.get("temporary_playback") and any(held):

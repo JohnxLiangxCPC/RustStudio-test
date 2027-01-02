@@ -5,6 +5,20 @@ from lite_compare import check, single_worker_rates, worker_rates
 
 
 class PacketDuration(unittest.TestCase):
+    def test_fixed_hint_requires_published_holes_on_the_short_input(self):
+        from lite_compare import fixed_short_suggestions
+        for holes, packets, mask in (([0, 128], ["128", "128"], 2),
+                                     ([128, 0], ["512", "128"], 1),
+                                     ([128, 128], ["128", "512"], 3),
+                                     ([128, 128], ["128–512", "960"], 0)):
+            takes = [dict(holes=holes, packets=packets) for _ in range(2)]
+            text = f"Lite fixed short suggestion 0\nLite fixed short suggestion {mask}\n"
+            fixed_short_suggestions(text, takes, (False, True), 960)
+            self.assertEqual([t["fixed_short_tip"] for t in takes], [0, mask])
+            for bad in ("", text*2, text.replace(f" {mask}\n", f" {mask ^ 1}\n")):
+                with self.assertRaises(ValueError):
+                    fixed_short_suggestions(bad, takes, (False, True), 960)
+
     def test_duration_and_wait_come_from_observed_inputs(self):
         from lite_compare import packet_report
         packets = [("128", "128")]*2+[("256", "256")]*2
