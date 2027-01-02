@@ -225,6 +225,8 @@ impl Saved {
 pub(crate) struct Comparison {
     previous: Option<Saved>,
     current: Option<Saved>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    saves_until_advice: u8,
 }
 
 impl Comparison {
@@ -238,6 +240,22 @@ impl Comparison {
     fn push(&mut self, next: Option<Saved>) {
         self.previous = self.current;
         self.current = next;
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if next.is_some() {
+            self.saves_until_advice = self.saves_until_advice.saturating_sub(1);
+        }
+    }
+
+    // Preserve clipboard evidence, but do not suggest a scheduling or latency
+    // change from takes made with a different microphone policy or encoder.
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(crate) fn restart_advice(&mut self) {
+        self.saves_until_advice = 2;
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    fn advice_pair(&self) -> Option<(Saved, Saved)> {
+        self.pair().filter(|_| self.saves_until_advice == 0)
     }
 
     // A launcher change may require restarting Lite. Keep this one take
@@ -298,7 +316,7 @@ impl Comparison {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(crate) fn latency_tip(&self, take: &crate::Recorder) -> Option<String> {
         take.saved_files()?;
-        let (previous, current) = self.pair()?;
+        let (previous, current) = self.advice_pair()?;
         if current.request <= previous.request
             || current.request != take.audio_latency() as u32
             || previous.mode != current.mode
@@ -337,7 +355,7 @@ impl Comparison {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(crate) fn short_slice_tip(&self, take: &crate::Recorder) -> Option<String> {
         take.saved_files()?;
-        let (previous, current) = self.pair()?;
+        let (previous, current) = self.advice_pair()?;
         if !take.short_audio_slice
             || previous.short_audio_slice
             || !current.short_audio_slice
@@ -1210,6 +1228,65 @@ mod tests {
         app.confirm = false;
         app.recorder.hold_period = true;
         assert!(!visible(&mut app));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn audio_advice_needs_new_takes_after_microphone_or_encoder_changes() {
+        use studio_platform::linux::audio::AudioLatency::Frames1024;
+        use studio_platform::linux_codecs::hardware::Backend;
+
+        let mut app = crate::Desktop::new(false);
+        let recorder = &mut app.recorder;
+        super::super::tests::finish_take(recorder, 1);
+        recorder.set_audio_latency(Frames1024);
+        let first = Saved {
+            mode: recorder.mode(),
+            packets: [Some((128, 128)); 2],
+            worker_cpus: Some(3),
+            worker_cpus_at_open: Some(3),
+            ..take(48_000, [128, 128], 128)
+        };
+        let raised = Saved {
+            request: 1024,
+            ..first
+        };
+        let shorter = Saved {
+            short_audio_slice: true,
+            holes: [256, 256],
+            shared: 256,
+            ..raised
+        };
+        recorder.gap_comparison.push(Some(first));
+        recorder.gap_comparison.push(Some(raised));
+        let tip = |r: &crate::Recorder| r.gap_comparison.latency_tip(r);
+        recorder.keep_microphone(false);
+        recorder.set_hardware(None);
+        assert!(tip(recorder).is_some());
+        recorder.keep_microphone(true);
+        assert!(tip(recorder).is_none());
+        recorder.keep_microphone(false);
+        assert!(tip(recorder).is_none());
+        assert!(recorder.gap_comparison.pair().is_some());
+        recorder.short_audio_slice = true;
+        let slice = |r: &crate::Recorder| r.gap_comparison.short_slice_tip(r);
+        recorder.gap_comparison.push(Some(shorter));
+        assert!(slice(recorder).is_none());
+        recorder.gap_comparison.push(Some(raised));
+        recorder.gap_comparison.push(Some(shorter));
+        assert!(slice(recorder).is_some());
+        recorder.set_hardware(Some(Backend::Nvenc));
+        assert!(slice(recorder).is_none());
+        recorder.set_hardware(None);
+        assert!(slice(recorder).is_none());
+        let (a, b) = recorder.gap_comparison.pair().unwrap();
+        assert!(report(a, b).contains("Latest 500 µs"));
+        recorder.gap_comparison.push(None);
+        recorder.gap_comparison.push(Some(first));
+        assert_eq!(recorder.gap_comparison.saves_until_advice, 1);
+        recorder.short_audio_slice = false;
+        recorder.gap_comparison.push(Some(raised));
+        assert!(tip(recorder).is_some());
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

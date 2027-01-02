@@ -267,6 +267,7 @@ impl Recorder {
     pub fn set_hardware(&mut self, hardware: Option<Backend>) {
         if self.job.is_none() && self.hardware != hardware {
             self.hardware = hardware;
+            self.gap_comparison.restart_advice();
             self.failed_hardware = None;
             self.rate_failure = None;
             self.suggested_profile = None;
@@ -290,6 +291,8 @@ impl Recorder {
     pub fn keep_microphone(&mut self, keep: bool) {
         if self.job.is_none() && keep != self.microphone.is_some() {
             self.microphone = keep.then(Default::default);
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            self.gap_comparison.restart_advice();
             if self.failed_microphone_pin {
                 self.failed_microphone_pin = false;
                 self.retry_hint = Some("Check the current default microphone before retrying.");
