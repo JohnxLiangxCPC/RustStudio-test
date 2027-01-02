@@ -1,7 +1,7 @@
-name: Verify matched waits for unequal prior iterations and shared returns
+name: Check joint worker spans under 25 and 30 fps encoder loads
 on:
   push:
-    branches: [probe/joint-window-1036-20270102]
+    branches: [probe/worker-window-control-1037-20270102]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for setting in 128-30 256-30 128-30; do
+              for setting in 128-25 128-30; do
                 fps=${setting#*-}
                 n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
@@ -72,7 +72,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -86,9 +86,9 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_gap_audit import audit
-          assert len(rows)==3
+          assert len(rows)==2
           errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,256,128)),1):
+          for num,(r,n) in enumerate(zip(rows,(128,128)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
               retained={}
@@ -99,7 +99,7 @@ jobs:
               try:
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
                   assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
-                  assert r["extra_encoder_fps"]==30 and r["priority"]["cpu_ns"]>0
+                  assert r["extra_encoder_fps"]==(25,30)[num-1] and r["priority"]["cpu_ns"]>0
                   seen=r["pre_gain_labels"]
                   for name in retained:
                       assert [x[0] for x in retained[name]]==[p["packet"] for p in r["repeat_mix"][name]]
