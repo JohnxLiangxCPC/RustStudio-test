@@ -372,6 +372,31 @@ class CompareSaved(unittest.TestCase):
             with self.assertRaises(ValueError):
                 first_intervals(bad, counts, lines.copy())
 
+    def test_saved_dispatches_follow_the_matching_timing_and_take(self):
+        from lite_compare import first_dispatches
+
+        a = "System audio first repeat dispatch  ·  Previous  ·  same dispatch true, queue change -128 frames"
+        b = "Microphone first repeat dispatch  ·  Latest  ·  same dispatch false, queue change 0 frames"
+        text = ("Lite saved first dispatch System audio true -128\nLite saved first dispatch Microphone none\n"
+                "Lite saved first dispatch System audio none\nLite saved first dispatch Microphone false 0")
+        intervals = [dict(graph_step=0), None, None, dict(graph_step=512)]
+        lines = [b, "other", a]
+        results = first_dispatches(text, intervals, lines)
+        self.assertEqual(lines, ["other"])
+        self.assertEqual(results, [dict(same_dispatch=True, queue_change=-128), None, None,
+                                   dict(same_dispatch=False, queue_change=0)])
+        self.assertIsNone(first_dispatches("", intervals, []))
+        for bad in ([a], [b, a, a], [a, b.replace("Latest", "Previous")], [a.replace("-128", "128"), b],
+                    [a, b.replace("false", "true")]):
+            with self.assertRaises(ValueError):
+                first_dispatches(text, intervals, bad)
+        for bad in ("", text.replace("none", "true 0"), text.replace("-128", str(2**65))):
+            with self.assertRaises(ValueError):
+                first_dispatches(bad, intervals, [a, b])
+        intervals[0]["graph_step"] = None
+        with self.assertRaises(ValueError):
+            first_dispatches(text, intervals, [a, b])
+
     def test_repeat_comparison_requires_both_inputs_in_each_saved_take(self):
         values = ("6 1 0", "6 2 1", "unavailable", "6 1 0")
         raw = "".join(f"Lite saved repeats {v}\n" for v in values)

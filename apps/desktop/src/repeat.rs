@@ -365,6 +365,14 @@ pub(super) fn check(
             } else {
                 println!("Lite saved interval {name} none");
             }
+            if let Some(sample) = timing.dequeue.and_then(|t| t.first_repeat_timing?.dispatch) {
+                println!(
+                    "Lite saved first dispatch {name} {} {}",
+                    sample.same_dispatch, sample.queue_change
+                );
+            } else {
+                println!("Lite saved first dispatch {name} none");
+            }
             let prefix = format!("First rejected repeat  ·  {name}  ·  ");
             let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
             if let Some(first) = timing.dequeue.and_then(|t| t.first_repeat) {

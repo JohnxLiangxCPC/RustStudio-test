@@ -157,6 +157,34 @@ def first_intervals(text, counts, lines):
     return result
 
 
+def first_dispatches(text, intervals, lines):
+    """Match signed queue deltas with the corresponding successful recording."""
+    rows = [s for s in text.splitlines() if s.startswith("Lite saved first dispatch")]
+    marker = " first repeat dispatch  ·  "
+    shown = [s for s in lines if marker in s]
+    if not rows and not shown:
+        return None
+    if len(rows) != 4 or intervals is None:
+        raise ValueError("incomplete saved repeat dispatches")
+    expected, result = [], []
+    for i, (name, row, timing) in enumerate(zip(["System audio", "Microphone"]*2, rows, intervals, strict=True)):
+        prefix = f"Lite saved first dispatch {name} "
+        if row == prefix+"none":
+            result.append(None)
+            continue
+        match = re.fullmatch(prefix+r"(true|false) (-?\d{1,20})", row)
+        if (not match or not timing or timing["graph_step"] is None
+                or abs(int(match[2])) > 2*(2**64-1)):
+            raise ValueError("invalid saved repeat dispatch")
+        result.append(dict(same_dispatch=match[1] == "true", queue_change=int(match[2])))
+        label = "Previous" if i < 2 else "Latest"
+        expected.append(f"{name}{marker}{label}  ·  same dispatch {match[1]}, queue change {match[2]} frames")
+    if sorted(shown) != sorted(expected):
+        raise ValueError("repeat dispatches disagree with saved recordings")
+    lines[:] = [s for s in lines if marker not in s]
+    return result
+
+
 def repeat_counts(text, lines):
     """Check the extra comparison rows against both snapshots in capture order."""
     raw = re.findall(r"^Lite saved repeats(.*)$", text, re.M)
@@ -202,6 +230,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     repeats = repeat_counts(text, lines)
     comparisons = first_comparisons(text, packets, repeats, lines)
     intervals = first_intervals(text, repeats, lines)
+    dispatches = first_dispatches(text, intervals, lines)
     # The two standalone reports are captured in save order. A temporary
     # length on one input must never migrate to its peer or to the next take.
     reports = text.split("Lite length report end\n")
@@ -319,6 +348,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             outputs[-1]["first_repeats"] = comparisons[2*index:2*index+2]
         if intervals is not None:
             outputs[-1]["first_intervals"] = intervals[2*index:2*index+2]
+        if dispatches is not None:
+            outputs[-1]["first_dispatches"] = dispatches[2*index:2*index+2]
         if any(timings):
             outputs[-1]["worker"] = timings[index]
         if any(recorded):

@@ -505,6 +505,13 @@ fn report(previous: Saved, current: Saved) -> String {
                         "\n{name} return to first rejected repeat  ·  {label}  ·  {interval}"
                     )
                     .unwrap();
+                    if let Some(sample) = interval.dispatch {
+                        write!(
+                            text,
+                            "\n{name} first repeat dispatch  ·  {label}  ·  {sample}"
+                        )
+                        .unwrap();
+                    }
                 }
             }
         }
@@ -710,11 +717,18 @@ mod tests {
             delivery: std::time::Duration::from_nanos(8500),
             graph_step: Some(0),
             stream_step: Some(0),
-            dispatch: None,
+            dispatch: Some(studio_recorder::RepeatDispatch {
+                same_dispatch: true,
+                queue_change: -128,
+            }),
         };
         let next = studio_recorder::RepeatTiming {
             graph_step: Some(-1),
             stream_step: None,
+            dispatch: Some(studio_recorder::RepeatDispatch {
+                same_dispatch: false,
+                queue_change: 0,
+            }),
             ..interval
         };
         a.rejected_repeats = [Some(1), Some(0)];
@@ -732,6 +746,17 @@ mod tests {
         assert!(text.contains(&format!(
             "Microphone return to first rejected repeat  ·  Latest  ·  {next}"
         )));
+        assert_eq!(text.matches("first repeat dispatch").count(), 2);
+        assert!(text.contains(
+            "System audio first repeat dispatch  ·  Previous  ·  same dispatch true, queue change -128 frames"
+        ));
+        assert!(text.contains(
+            "Microphone first repeat dispatch  ·  Latest  ·  same dispatch false, queue change 0 frames"
+        ));
+        b.first_intervals[1].as_mut().unwrap().dispatch = None;
+        let partial = report(a, b);
+        assert_eq!(partial.matches("first repeat dispatch").count(), 1);
+        assert_eq!(partial.matches("return to first rejected repeat").count(), 2);
         a.first_intervals = [None; 2];
         b.rejected_repeats = [None; 2];
         assert!(!report(a, b).contains("return to first rejected repeat"));
