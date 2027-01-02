@@ -143,6 +143,25 @@ def verify_rejections(take, name):
     return sum(bool(neighbors) for neighbors in rejected.values())
 
 
+def frame_intervals(rows):
+    """Classify exact multiples of nominal 25 and 30 fps periods, on both clocks."""
+    bins = dict(both=0, only_25=0, only_30=0, neither=0, different_cycles=0)
+    for a, b in zip(rows, rows[1:]):
+        distance = b["start"]-a["start"]
+        ticks = b["returning"]-a["returning"]
+        if distance <= 0 or ticks <= 0:
+            raise ValueError("non-advancing mixer or driver position")
+        if distance != ticks*PACKET:
+            bins["different_cycles"] += 1
+            continue
+        at25 = distance % (RATE//25) == 0
+        at30 = distance % (RATE//30) == 0
+        key = {(True, True): "both", (True, False): "only_25",
+               (False, True): "only_30", (False, False): "neither"}[at25, at30]
+        bins[key] += 1
+    return bins
+
+
 def compare(takes):
     """Review a matched three-load run. Never join events across recordings."""
     from worker_trace_pair import NODES
@@ -196,16 +215,12 @@ def compare(takes):
                 shared += max(0, min(a["end"], b["end"])-max(a["start"], b["start"]))
         if type(shared) is not int or shared != take["capture"]["both"]:
             raise ValueError("joint loss differs from actual intersections")
-        verified = 0
-        for a, b in zip(rows, rows[1:]):
-            distance = b["start"]-a["start"]
-            ticks = b["returning"]-a["returning"]
-            if ticks <= 0:
-                raise ValueError("non-advancing return cycle")
-            if distance == STEP and ticks*PACKET == distance:
-                verified += 1
+        phases = frame_intervals(rows)
+        verified = sum(b["start"]-a["start"] == STEP and b["returning"]-a["returning"] == STEP//PACKET
+                       for a, b in zip(rows, rows[1:]))
         results.append(dict(fps=fps, encoded=encoded, encoder_cpu_us=cpu, shared_frames=shared,
                             worker_xruns=worker["xruns"], exact_with_75_cycles=verified,
+                            nominal_frame_intervals=phases,
                             both_xrun=sum(all(x is not None and x > 0 for x in r["xruns"]) for r in rows),
                             rejected_near_gaps=associated, rejected=[len(take["rejections"][n]["rows"]) for n in TRACKS], **result))
     if loads != {None, 25, 30}:

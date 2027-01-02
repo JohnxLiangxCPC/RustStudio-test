@@ -65,6 +65,18 @@ class Comparison(unittest.TestCase):
         self.assertEqual(rows[0]["both_xrun"], 2)
         self.assertNotIn("rows", rows[0])
 
+    def test_nominal_intervals_do_not_round_or_match_different_driver_steps(self):
+        from fixture_cadence import frame_intervals
+
+        rows = [dict(start=19, returning=3)]
+        for delta in (9600, 19200, 3200, 1920, 1792, 9600):
+            rows.append(dict(start=rows[-1]["start"]+delta, returning=rows[-1]["returning"]+delta//128))
+        rows[-1]["returning"] -= 1
+        self.assertEqual(frame_intervals(rows), dict(both=2, only_25=1, only_30=1, neither=1, different_cycles=1))
+        rows[-1]["returning"] = 1
+        with self.assertRaises(ValueError):
+            frame_intervals(rows)
+
     def test_recheck_nonzero_clock_rejection_and_following_role(self):
         from fixture_cadence import compare
 
