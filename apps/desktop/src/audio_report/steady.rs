@@ -1,6 +1,35 @@
 //! A steady-period request can preserve an already short shared period.
 use super::{short_packets, unmatched_waiting_frames};
 
+pub(crate) fn preview_tip(
+    ui: &mut crate::Ui,
+    action: Option<crate::RecordingAction>,
+    through: u64,
+    missing: [u64; 2],
+    fixed: [Option<u64>; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+) {
+    if action != Some(crate::RecordingAction::Start) || through < 48_000 {
+        return;
+    }
+    let affected = |i: usize| {
+        (1..=through).contains(&missing[i])
+            && fixed[i].is_some_and(|n| (1..request as u64).contains(&n))
+    };
+    let subject = match (affected(0), affected(1)) {
+        (true, true) => "Both inputs",
+        (true, false) => "System audio",
+        (false, true) => "The microphone",
+        _ => return,
+    };
+    let text = format!(
+        "{subject} had preview gaps and only short packets so far ({} frames requested). Try a larger player buffer and preview again.",
+        request as u32
+    );
+    let label = crate::RichText::new(text).size(12.0).color(crate::AMBER);
+    ui.add(eframe::egui::Label::new(label).wrap());
+}
+
 pub(crate) fn short_period(take: &crate::Recorder) -> Option<String> {
     if !take.saved_period_request {
         return None;
@@ -65,6 +94,39 @@ mod tests {
             ..Default::default()
         });
         input
+    }
+
+    #[test]
+    fn preview_tip_needs_gaps_and_a_fixed_short_size_on_the_same_input() {
+        use crate::RecordingAction::{Start, Stop};
+        let ctx = egui::Context::default();
+        let tip = |action, through, missing, fixed| {
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                preview_tip(ui, action, through, missing, fixed, Frames960);
+            });
+            frame.shapes.into_iter().find_map(|item| match item.shape {
+                egui::Shape::Text(label) => Some(label.galley.text().to_owned()),
+                _ => None,
+            })
+        };
+        let packets = [Some(128), Some(256)];
+        for action in [None, Some(Stop)] {
+            assert!(tip(action, 48_000, [0, 128], packets).is_none());
+        }
+        let start = Some(Start);
+        for mic in [None, Some(0), Some(960), Some(1024)] {
+            assert!(tip(start, 48_000, [0, 128], [Some(128), mic]).is_none());
+        }
+        let message = tip(start, 48_000, [0, 128], packets).unwrap();
+        assert!(message.starts_with("The microphone"));
+        assert!(message.contains("960 frames requested"));
+        let both = tip(start, 48_000, [256, 128], packets).unwrap();
+        assert!(both.starts_with("Both inputs"));
+        let system = tip(start, 48_000, [256, 0], packets).unwrap();
+        assert!(system.starts_with("System audio"));
+        assert!(tip(start, 47_999, [256, 0], packets).is_none());
+        assert!(tip(start, 48_000, [0, 0], packets).is_none());
+        assert!(tip(start, 48_000, [48_001, 0], packets).is_none());
     }
 
     #[test]

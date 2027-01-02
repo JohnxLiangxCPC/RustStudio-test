@@ -341,6 +341,8 @@ struct Shared {
     trace_recording_gaps: bool,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     dispatch_watch: OnceLock<DispatchWatch>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    packet_frames: [AtomicU64; 2],
     commands: Arc<Commands>,
     waiting: AtomicBool,
     #[cfg(windows)]
@@ -1561,6 +1563,50 @@ impl Control {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn probe_mix_length(&self) -> u64 {
+        self.0.mixed_frames.load(Ordering::Relaxed)
+    }
+
+    // A Rust slice cannot contain 2^63 stereo frames. Publish the size
+    // and a sticky change flag together, only when the worker sees a new size.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    const VARIABLE_PACKET: u64 = 1 << 63;
+
+    /// Most recent raw PipeWire packet size in 48 kHz stereo frames per
+    /// input (system, microphone). Independent observations, not latency
+    /// estimates or proof that the mixer used these samples.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn latest_input_packet_frames(&self) -> [Option<u64>; 2] {
+        self.0.packet_frames.each_ref().map(|length| {
+            let frames = length.load(Ordering::Relaxed) & !Self::VARIABLE_PACKET;
+            (frames != 0).then_some(frames)
+        })
+    }
+
+    /// Raw packet size if every observed delivery on this input has had
+    /// that size since the last timeline reset. Each input is independent.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn fixed_input_packet_frames(&self) -> [Option<u64>; 2] {
+        self.0.packet_frames.each_ref().map(|length| {
+            let value = length.load(Ordering::Relaxed);
+            (1..Self::VARIABLE_PACKET).contains(&value).then_some(value)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn input_packet_frames(&self, index: usize, frames: u64) {
+        // Only the capture worker writes this value and resets its timeline.
+        let slot = &self.0.packet_frames[index];
+        let old = slot.load(Ordering::Relaxed);
+        let value = if frames == 0 || (old != 0 && old != frames) {
+            frames | Self::VARIABLE_PACKET
+        } else {
+            frames
+        };
+        slot.store(value, Ordering::Relaxed);
+    }
+
     /// Read after the worker has joined. A finalized mix alone does not
     /// establish that the encoder and file publication succeeded.
     pub fn input_diagnostics(&self) -> Option<[InputDiagnostics; 2]> {
@@ -1693,6 +1739,10 @@ impl Control {
     pub(crate) fn reset_audio(&self) {
         #[cfg(windows)]
         self.0.system_audio_seen.store(false, Ordering::Relaxed);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        for value in &self.0.packet_frames {
+            value.store(0, Ordering::Relaxed);
+        }
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = None;
         }
@@ -2864,6 +2914,28 @@ fn linux_preview_preserves_sixty_fps_across_start_and_reselection() {
             assert!(retry.waiting());
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn fixed_packet_lengths_exclude_changes_back_to_the_original_size() {
+    let worker = Control::with_preview();
+    let view = worker.clone();
+    worker.input_packet_frames(0, 128);
+    worker.input_packet_frames(0, 128);
+    worker.input_packet_frames(1, 256);
+    assert_eq!(view.fixed_input_packet_frames(), [Some(128), Some(256)]);
+    worker.input_packet_frames(0, 960);
+    worker.input_packet_frames(0, 128);
+    assert_eq!(view.latest_input_packet_frames(), [Some(128), Some(256)]);
+    assert_eq!(view.fixed_input_packet_frames(), [None, Some(256)]);
+    worker.input_packet_frames(1, 0);
+    worker.input_packet_frames(1, 256);
+    assert_eq!(view.fixed_input_packet_frames(), [None, None]);
+    worker.reset_audio();
+    worker.input_packet_frames(0, 128);
+    assert_eq!(view.fixed_input_packet_frames(), [Some(128), None]);
+    assert_eq!(view.next_attempt().fixed_input_packet_frames(), [None, None]);
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]

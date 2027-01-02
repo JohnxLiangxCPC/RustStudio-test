@@ -604,6 +604,17 @@ impl Desktop {
                     self.recording_action(),
                     self.recorder.control().and_then(|signal| signal.audio_cpus_at_open()),
                 );
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                if let Some(signal) = self.recorder.control().filter(|s| !s.stop_requested()) {
+                    audio_report::steady::preview_tip(
+                        ui,
+                        self.recording_action(),
+                        signal.probe_mix_length(),
+                        self.recorder.missing,
+                        signal.fixed_input_packet_frames(),
+                        signal.audio_latency(),
+                    );
+                }
                 let hints = [self.interruption_hint(0), self.interruption_hint(1)];
                 ui.add_space(5.0);
                 for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
