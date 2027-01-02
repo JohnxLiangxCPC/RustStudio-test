@@ -1,7 +1,7 @@
-name: Verify shared worker callbacks and driver spacing under two encoder loads
+name: Compare one and two external x264 threads with fixed capture settings
 on:
   push:
-    branches: [probe/worker-signal-controls-1041-20270102]
+    branches: [probe/encoder-thread-count-1042-20270102]
 permissions:
   contents: read
 env:
@@ -47,6 +47,25 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Vary only the external x264 encoder thread count on this runner
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("benches/cut_pressure.py")
+          s=p.read_text()
+          src='"-threads", "2"'
+          assert s.count(src)==1
+          s=s.replace(src,'"-threads", os.environ["ENCODER_THREADS"]')
+          marker="self.initial = group_sample(self.tasks, self.handles)"
+          assert s.count(marker)==1
+          s=s.replace(marker,'''args = (self.tasks.parent / "cmdline").read_bytes().split(b"\\0")
+                  assert args.count(b"-threads")==1
+                  self.target = int(args[args.index(b"-threads")+1])
+                  assert self.target in (1, 2)
+                  '''+marker)
+          s=s.replace("self.priority = dict(encoder_nice=", "self.priority = dict(requested_threads=self.target, encoder_nice=")
+          p.write_text(s)
+          PY
       - name: Check private capture and every MP4
         id: capture
         shell: bash
@@ -64,15 +83,17 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for setting in 128-25 128-30; do
+              for threads in 2 1 1 2; do
+                export ENCODER_THREADS=$threads
+                setting=128-30
                 fps=${setting#*-}
                 n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames $n --numbered-returns --paired-workers $opt || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --packet-clocks-only --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -85,78 +106,24 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          from fixture_gap_audit import audit
-          assert len(rows)==2
-          errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,128)),1):
-              u=r.get("period_workers",{})
+          assert len(rows)==4
+          for num,r in enumerate(rows,1):
               c=r.get("capture",{})
-              retained={}
-              for name in ("system","microphone"):
-                  report=r.get("rejections",{}).get(name,{}).get("repeated_returns",{})
-                  retained[name]=[ [x["packet"],x["gap"],x["returned"],x["intact"]] for x in report.get("snapshots",{}).get("rows",[]) ]
-              print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("repeat_skips"),r.get("repeat_mix"))
-              try:
-                  assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
-                  assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
-                  assert r["extra_encoder_fps"]==(25,30)[num-1] and r["priority"]["cpu_ns"]>0
-                  seen=r["pre_gain_labels"]
-                  for name in retained:
-                      assert [x[0] for x in retained[name]]==[p["packet"] for p in r["repeat_mix"][name]]
-                  assert sum(seen["totals"].values())==2880000
-                  assert len(seen["refused"])==len(r["rejections"]["system"]["rows"])
-                  direct=seen["adjacent"]
-                  assert sum(direct["coverage"].values())==direct["distinct"]
-                  from fixture_intact_report import summarize
-                  recovery=r["shared_recovery"]
-                  assert sum(r["shared_callbacks"].values()) <= c["both"]
-                  assert sum(recovery.values())*n<=c["both"]
-                  checks=summarize(r)
-                  from fixture_callback_report import report
-                  result=report(r)
-                  from fixture_iterations import report as paired_polls
-                  from collections import Counter
-                  seen_iterations=paired_polls(r)
-                  tracks=r["cycles"] if r["stage"]=="complete" else r["packets"]
-                  coverage=[]
-                  for name in ("system","microphone"):
-                      gaps=tracks[name]["gaps"]
-                      spans=[g["dispatch"].get("iteration") for g in gaps]
-                      coverage.append([len(gaps),sum(s is not None for s in spans)])
-                      assert all(s is None or s["request_ms"]==10 for s in spans)
-                  counts=r["worker_iterations"]
-                  assert sum(counts["prior_callbacks"].values())==counts["frames"]["returning_only"]
-                  print("::notice::recorder",num,coverage,counts)
-                  if seen_iterations["verified"]:
-                      groups=Counter()
-                      margins={}
-                      for row in seen_iterations["rows"]:
-                          key=row["state"] if row["state"]!="same" else "both" if row["same_prior"] else row["prior_callback"]
-                          pair=row.get("spacing")
-                          if not pair:
-                              groups[str((key,"unavailable"))]+=1
-                              continue
-                          values=[pair["driver_ns"],*pair["input_ns"],pair["driver_margin_ns"],*pair["input_margin_ns"]]
-                          sample=margins.setdefault(key,[[] for _ in values])
-                          for seq,value in zip(sample,values,strict=True):
-                              seq.append(value)
-                          window=row.get("window") or {}
-                          groups[str((key,pair["driver_margin_ns"]>0,min(pair["input_margin_ns"])>0,
-                                      window.get("inside"),window.get("short"),window.get("reaches_span")))]+=1
-                      ranges={k:[[len(ls),min(ls),max(ls)] for ls in samples] for k,samples in margins.items()}
-                      print("::notice::timing",num,seen_iterations["states"],dict(groups),ranges)
-                  data=audit(r)
-                  for name in ("system","microphone"):
-                      result=data[name]
-                      assert [e["packet"] for e in result.get("repeats",[])]==[row[0] for row in retained[name]]
-                      if name=="system" and retained[name]:
-                          assert sum(seen["order_trial"]["states"].values())==len(retained[name])
-                      assert sum(g[3] for g in result["groups"])+result["unmatched_frames"]==c[name]
-                  for name in ("system","microphone"):
-                      data[name].pop("neighbors")
-
-              except Exception as exc:
-                  print("::error::take",num,type(exc).__name__,str(exc)[:120],[(f.name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-3:]])
-                  errors+=1
-          assert not errors and all(r["stage"]=="complete" for r in rows)
+              counts=r.get("worker_iterations",{})
+              clocks=r.get("packet_clocks",{})
+              lengths=[len(r.get("packets",{}).get(k,{}).get("gaps",[])) for k in ("system","microphone")]
+              print("::notice::recorder",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),lengths,counts,clocks)
+              assert r["stage"]=="complete" and r["profiler"] is False and r["gap_trace"] is True
+              assert len(r["files"])==7 and r["extra_encoder_fps"]==30
+              assert r["priority"]["cpu_ns"]>0 and r["capture_schedule"]["inner_ns"]>55000000000
+              assert sum(counts["frames"].values())==clocks["matched"] and sum(clocks.values())<=c["both"]
+              assert sum(counts["shared_wait"].values())==counts["frames"]["both"]+counts["frames"]["returning_only"]
+              assert sum(counts["prior_callbacks"].values())==counts["frames"]["returning_only"]
+              for route in ("system","microphone"):
+                  gaps=r["packets"][route]["gaps"]
+                  seen=[g["dispatch"].get("iteration") for g in gaps]
+                  assert all(not x or x["request_ms"]==10 for x in seen)
+              p=r["priority"]
+              assert p["requested_threads"]==(2,1,1,2)[num-1]
+              print("::notice::cost",num,[p[k] for k in ("requested_threads","threads","active","frames","cpu_ns","wait_ns","inner_ns")],r["capture_schedule"],[len(r["rejections"][k]["rows"]) for k in ("system","microphone")])
           PY
