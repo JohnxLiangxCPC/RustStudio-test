@@ -12,13 +12,14 @@ BEFORE = 100_000_000
 AFTER = 200_000_000
 
 
-def deliveries(text, target):
+def deliveries(text, target, *, window=None):
     """The window selects driver stamps, independently of mix position and admission."""
+    start, stop = window or (target-BEFORE, target+AFTER)
     rows = []
     for name in TRACKS:
         for p, raw in zero_packets(text, name).items():
             end = raw["cycle"]
-            if not ticks(target-BEFORE) <= end < ticks(target+AFTER):
+            if not ticks(start) <= end < ticks(stop):
                 continue
             if (not p or raw["previous"] == "none" or raw["frames"] != PACKET
                     or raw["clock"] not in ("accepted", "rejected")):
@@ -33,19 +34,25 @@ def deliveries(text, target):
     return rows
 
 
-def capture(records, graph, text, target, timeline):
+def capture(records, graph, text, target, timeline, *, window=None):
     """Only use observations with stable identities and exact delivery endpoints."""
-    events = deliveries(text, target)
+    start, stop = window or (target-BEFORE, target+AFTER)
+    if not 0 < start < target < stop:
+        raise ValueError("invalid rejoin observation interval")
+    events = deliveries(text, target, window=(start, stop))
     pairs = [pair for pair, _ in events]
-    start, stop = target-BEFORE, target+AFTER
-    # Include guard periods for pairs crossing a window edge. Keep counter
-    # totals strictly within the requested half-open window.
-    lower, upper = start-25_000_000, stop+25_000_000
-    result = dict(window_ns=[-BEFORE, AFTER], events=[row for _, row in events])
+    # Guard the short window but never extrapolate past the worker samples.
+    guard = 25_000_000 if window is None else 0
+    lower, upper = start-guard, stop+guard
+    result = dict(window_ns=[start-target, stop-target], events=[row for _, row in events])
     for (a, b), row in events:
         bounds = interval(timeline, lower, upper, cycle_reference_ns(a), cycle_reference_ns(b),
                           PACKET, ROUNDING_NS)
         row["paired"] = bounds["pair"] if bounds else None
+        if bounds:
+            row["wait_bounds_ns"] = {
+                key: [bounds[k][key][1] if bounds[k] else None for k in ("inner", "outer")]
+                for key in ("server", "capture")}
     try:
         samples = _counter_rows(records, lower, upper, allow_equal=True, nodes=ROLES.values())
     except ProfileBreak:
@@ -54,7 +61,7 @@ def capture(records, graph, text, target, timeline):
             samples[0][3][node][0] != graph[node][0] for node in ROLES.values()):
         raise ValueError("rejoin measurements use another graph")
     inner = [s for s in samples if ticks(start) <= ticks(s[0]) < ticks(stop)]
-    if len(inner) < 2 or inner[0] is samples[0] or inner[-1] is samples[-1]:
+    if len(inner) < 2 or guard and (inner[0] is samples[0] or inner[-1] is samples[-1]):
         raise ValueError("missing rejoin counter coverage")
     result.update(status="observed", samples=len(inner),
                   repeated=sum(ticks(x[0]) == ticks(y[0]) for x, y in zip(inner, inner[1:])),

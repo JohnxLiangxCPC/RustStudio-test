@@ -10,9 +10,9 @@ LOG = TEXT.replace("cycle 256, previous 128", "cycle 6144, previous 6016").repla
     "next 384", "next 6272")+"\nmicrophone zero packets: 0 retained, 0 omitted\n"
 
 
-def example(raw=None, text=LOG, graph=GRAPH):
+def example(raw=None, text=LOG, graph=GRAPH, window=None):
     timeline = Timeline([(i*10**6, i*10**6+500, (i, 2*i, i), (i, 3*i, i)) for i in range(360)])
-    return capture(records(range(134)) if raw is None else raw, graph, text, TARGET, timeline)
+    return capture(records(range(134)) if raw is None else raw, graph, text, TARGET, timeline, window=window)
 
 
 class LinkCycles(TestCase):
@@ -54,6 +54,23 @@ class LinkCycles(TestCase):
         self.assertEqual(data["events"][0]["wait_ns"], 40)
         with self.assertRaises(ValueError):
             example(graph={**GRAPH, "pw-play": (100, 101)})
+
+    def test_silence_outside_rejoin_but_inside_worker_readings(self):
+        text = LOG.replace("cycle 6144, previous 6016", "cycle 512, previous 384")
+        self.assertFalse(example(text=text)["events"])
+        data = example(text=text, window=(1_000_000, 335_000_000))
+        row, = data["events"]
+        self.assertEqual(row["relative_tick"], -5488)
+        self.assertEqual(row["xruns"]["system"]["maximum"], 0)
+        self.assertEqual(row["wait_bounds_ns"], dict(server=[2, 8], capture=[3, 12]))
+
+    def test_worker_start_is_not_an_exact_endpoint(self):
+        text = LOG.replace("cycle 6144, previous 6016", "cycle 512, previous 384")
+        row, = example(text=text, window=(8_000_000, 335_000_000))["events"]
+        self.assertIsNone(row["paired"])
+        self.assertIsNone(row["xruns"]["system"])
+        with self.assertRaises(ValueError):
+            example(window=(TARGET, TARGET+100))
 
     def test_window_and_incomplete_evidence(self):
         self.assertEqual(len(deliveries(LOG.replace("cycle 6144", "cycle 1200"), TARGET)), 1)
