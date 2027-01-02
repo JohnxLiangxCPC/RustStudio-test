@@ -186,6 +186,30 @@ def identity(left, right):
     return result
 
 
+def compare_spacing(dispatches):
+    """Use only flat, complete controls on both routes at the same driver positions."""
+    from full_hd_wake import control_spacing
+
+    controls = [d.get("spacing") for d in dispatches]
+    deltas = [control_spacing(c) for c in controls]
+    if None in deltas:
+        return None
+    for key in ("before", "gap", "after"):
+        if controls[0][key]["driver_ns"] != controls[1][key]["driver_ns"]:
+            raise ValueError("different driver spacing on shared controls")
+    for d, control in zip(dispatches, controls, strict=True):
+        order = d["order"]
+        for source in ("driver", "input"):
+            first, last = (order.get(f"{edge}_{source}_ns") for edge in ("prior", "return"))
+            if (type(first) is not int or type(last) is not int
+                    or last-first != control["gap"][source+"_ns"]):
+                raise ValueError("spacing does not match adjacent signals")
+    return dict(driver_ns=controls[0]["gap"]["driver_ns"],
+                input_ns=[c["gap"]["input_ns"] for c in controls],
+                driver_margin_ns=deltas[0]["driver_ns"],
+                input_margin_ns=[r["input_ns"] for r in deltas])
+
+
 def pair(left, right):
     """Called only for matched gaps at the same mix position and return cycle."""
     result = identity(left, right)
@@ -199,6 +223,7 @@ def pair(left, right):
     if (type(orders[0]["scheduled_ns"]) is not int or orders[0]["scheduled_ns"] != orders[1]["scheduled_ns"]
             or any(orders[0].get(k) != orders[1].get(k) for k in ("prior_driver_ns", "return_driver_ns"))):
         raise ValueError("different driver references")
+    result["spacing"] = compare_spacing(dispatches)
     exits = [bounds(o, "exit_ns") for o in orders]
     if None in exits:
         return result

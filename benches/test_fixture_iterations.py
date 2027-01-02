@@ -64,6 +64,27 @@ class PollIdentity(TestCase):
         x["dispatch"]["poll_ns"] = None
         self.assertEqual(pair(x, gap())["limit"], "unknown")
 
+    def test_measured_spacing_needs_flat_controls_on_both_routes(self):
+        x, y = gap(), gap()
+        for i, g in enumerate((x, y)):
+            g["dispatch"]["spacing"] = dict(before=dict(driver_ns=1400, input_ns=1500),
+                                            gap=dict(driver_ns=1250, input_ns=1215),
+                                            after=dict(driver_ns=1300, input_ns=1216-i))
+        self.assertEqual(pair(x, y)["spacing"], dict(driver_ns=1250, input_ns=[1215, 1215],
+                                                    driver_margin_ns=50, input_margin_ns=[1, 0]))
+        x["dispatch"]["spacing"]["before"]["input_ns"] = 1100
+        self.assertEqual(pair(y, x)["spacing"]["input_margin_ns"], [0, -115])
+        y["dispatch"]["spacing"]["before"]["driver_ns"] = 1401
+        with self.assertRaisesRegex(ValueError, "different driver spacing"):
+            pair(x, y)
+        y["dispatch"]["spacing"]["before"]["driver_ns"] = 1400
+        y["dispatch"]["spacing"]["gap"]["input_ns"] = 1214
+        with self.assertRaisesRegex(ValueError, "adjacent signals"):
+            pair(x, y)
+        y["dispatch"]["spacing"]["gap"]["input_ns"] = 1215
+        y["dispatch"]["spacing"]["after"] = None
+        self.assertIsNone(pair(x, y)["spacing"])
+
     def test_inconsistent_wait_or_clock(self):
         for kind in ("wait", "exit_ns", "scheduled_ns"):
             x = gap()
