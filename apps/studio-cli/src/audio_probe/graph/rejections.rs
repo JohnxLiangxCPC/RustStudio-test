@@ -1,5 +1,5 @@
 //! Retain failed input clock pushes in delivery order, even at repeated starts.
-use super::{Boundary, EmptySpan, GapReasons, MAX_GAPS};
+use super::{Boundary, DispatchTiming, EmptySpan, GapReasons, MAX_GAPS};
 use std::io::{self, Write};
 use std::ops::Range;
 
@@ -24,6 +24,7 @@ struct Rejection {
     frames: u64,
     cycle: u64,
     prior: Option<(u64, u64, u64)>,
+    dispatch: Option<DispatchTiming>,
     reasons: GapReasons,
     empty: EmptySpan,
 }
@@ -31,6 +32,7 @@ struct Rejection {
 #[derive(Default)]
 pub(super) struct Trace {
     previous: Option<(u64, u64, u64, u64)>,
+    pending: Option<(u64, DispatchTiming)>,
     rows: Vec<Rejection>,
     omitted: u64,
     omitted_frames: u128,
@@ -44,7 +46,14 @@ impl Trace {
         }
     }
 
+    // The clock decision arrives after the dispatch measurement. Do not
+    // retain the full native sample or read the scheduler a second time.
+    pub(super) fn note_dispatch(&mut self, packet: u64, timing: DispatchTiming) {
+        self.pending = Some((packet, timing));
+    }
+
     pub(super) fn observe(&mut self, packet: u64, accepted: bool, edge: &Boundary) {
+        let pending = self.pending.take();
         let cycle = edge.graph.cycle;
         let previous = self
             .previous
@@ -66,6 +75,9 @@ impl Trace {
             frames: edge.frames,
             cycle,
             prior,
+            dispatch: pending.and_then(|(index, timing)| {
+                (index == packet && prior.is_some()).then_some(timing)
+            }),
             reasons: edge.native.reasons,
             empty: edge.native.empty_span,
         });
@@ -228,6 +240,8 @@ impl Trace {
                 row.reasons,
                 row.empty.relative_to(row.first)
             )?;
+            write!(out, "{name} rejection dispatch: packet {}, ", row.packet)?;
+            super::write_scheduler(out, row.dispatch)?;
         }
         Ok(())
     }
@@ -267,6 +281,37 @@ mod tests {
                 "packet 2 starts -64 for 128 frames, cycle 628, steps start -32 cycle 128"
             )
         );
+    }
+
+    #[test]
+    fn rejection_uses_only_its_own_adjacent_dispatch() {
+        let mut trace = Trace::enabled();
+        let edge = Stats::test_boundary(clock(128), 128, 128);
+        let timing = super::DispatchTiming {
+            elapsed: std::time::Duration::from_nanos(100),
+            runtime_ns: 27,
+            runnable_wait_ns: 0,
+            timeslices: 2,
+        };
+        trace.observe(0, true, &edge);
+        trace.note_dispatch(1, timing);
+        trace.observe(1, false, &edge);
+        trace.note_dispatch(2, timing);
+        trace.observe(2, true, &edge);
+        trace.observe(3, false, &edge);
+        trace.note_dispatch(3, timing);
+        trace.observe(4, false, &edge);
+        trace.note_dispatch(6, timing);
+        trace.observe(6, false, &edge);
+        assert_eq!(trace.rows[0].dispatch, Some(timing));
+        assert!(trace.rows[1..].iter().all(|row| row.dispatch.is_none()));
+        let mut out = Vec::new();
+        trace.write(&mut out, "system", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "system rejection dispatch: packet 1, elapsed 100 ns, CPU 27 ns, runnable wait 0 ns, timeslices 2"
+        ));
+        assert!(text.contains("system rejection dispatch: packet 6, unavailable"));
     }
 
     #[test]
