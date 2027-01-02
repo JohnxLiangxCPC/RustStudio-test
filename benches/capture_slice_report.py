@@ -70,6 +70,62 @@ def flat_evidence(row):
     return evidence
 
 
+def recovery_order(row):
+    """Compare observed step order and actual return/successor decisions independently."""
+    if "wide_steps" not in row:
+        return "unknown", "unknown"  # Older traces lack relative positions.
+    counts = row["driver"]
+    length = sum(counts[k] for k in ("normal", "wide", "repeated", "rounded", "short"))
+
+    def positions(items, count):
+        if not isinstance(items, list) or len(items) != count:
+            raise ValueError("missing driver step positions")
+        steps = [item["step"] for item in items]
+        if (any(type(i) is not int or not 0 <= i < length for i in steps)
+                or steps != sorted(set(steps))):
+            raise ValueError("invalid driver step order")
+        return steps
+
+    wide = positions(row["wide_steps"], counts["wide"])
+    repeated = positions(row.get("repeated_driver", []), counts["repeated"])
+    if set(wide).intersection(repeated):
+        raise ValueError("conflicting driver step observations")
+    for item in row["wide_steps"]:
+        frames, period = item["frames"], item["duration"]
+        if type(frames) is not int or type(period) is not int or not frames > period > 0:
+            raise ValueError("invalid wide driver distance")
+    if not repeated:
+        return ("wide_only" if wide else "neither"), "no_repeat"
+    if not wide:
+        order = "repeat_only"
+    elif repeated[-1] < wide[0]:
+        order = "next_wide" if wide[0] == repeated[-1]+1 else "later_wide"
+    elif wide[-1] < repeated[0]:
+        order = "prior_wide"
+    else:
+        order = "mixed"
+
+    outcomes = []
+    for name in ("system", "microphone"):
+        follower = row["followers"][name]
+        if positions(follower["observations"], len(repeated)) != repeated:
+            raise ValueError("follower steps disagree with driver")
+        packets = follower["packets"]
+        if packets is None:
+            outcomes.append("unknown")
+        elif (not isinstance(packets, (tuple, list)) or len(packets) != 2
+              or packets[0] not in ("accepted", "repeat", "rejected")
+              or packets[1] not in ("accepted", "repeat", "rejected", "end")):
+            raise ValueError("invalid recovery decisions")
+        else:
+            outcomes.extend(packets)
+    # Even a partial inventory can prove a rejection, never full acceptance.
+    for state in ("repeat", "rejected", "unknown", "end"):
+        if state in outcomes:
+            return order, state
+    return order, "accepted"
+
+
 def compact_positions(take):
     """Count each mix frame once, even when the two gap clocks cannot be paired."""
     names = ("system", "microphone")
@@ -99,7 +155,9 @@ def compact_positions(take):
         frames = split.get("worker", 0)
         endpoints[category] += frames
         if category == "flat" and frames:
-            for field, state in flat_evidence(row).items():
+            facts = flat_evidence(row)
+            facts["order"], facts["packets"] = recovery_order(row)
+            for field, state in facts.items():
                 evidence[f"flat_{field}_{state}"] += frames
 
     totals = Counter()

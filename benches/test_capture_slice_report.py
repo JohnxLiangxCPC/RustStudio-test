@@ -88,6 +88,38 @@ class SliceSummary(TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 flat_evidence({**row, **bad})
 
+    def test_flat_order_distinguishes_repeated_timestamps_from_rejected_packets(self):
+        from capture_slice_report import recovery_order
+        from copy import deepcopy
+        followers = {key: dict(observations=[dict(step=2)], packets=["accepted", "accepted"])
+                     for key in ("system", "microphone")}
+        row = dict(driver=dict(normal=3, wide=1, repeated=1, rounded=0, short=0, xruns=0),
+                   repeated_driver=[dict(step=2)], wide_steps=[dict(step=3, frames=256, duration=128)],
+                   followers=followers)
+        self.assertEqual(recovery_order(row), ("next_wide", "accepted"))
+        self.assertEqual(recovery_order({}), ("unknown", "unknown"))
+        for i, order in ((0, "prior_wide"), (3, "next_wide"), (4, "later_wide")):
+            row["wide_steps"][0]["step"] = i
+            for state in ("repeat", "rejected", "end", "unknown"):
+                followers["system"]["packets"] = None if state == "unknown" else ["accepted", state]
+                self.assertEqual(recovery_order(row), (order, state))
+        followers["microphone"]["packets"] = ("accepted", "repeat")
+        row["wide_steps"].insert(0, dict(step=1, frames=384, duration=128))
+        row["driver"].update(wide=2, normal=2)
+        self.assertEqual(recovery_order(row), ("mixed", "repeat"))
+        for key, value in (("step", 1), ("step", 2), ("step", 5), ("step", False),
+                           ("frames", 128), ("duration", 0)):
+            copy = deepcopy(row)
+            copy["wide_steps"][1][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                recovery_order(copy)
+        for bad in (dict(packets=["end", "accepted"]), dict(packets=["accepted"]),
+                    dict(observations=[]), dict(observations=[dict(step=0)])):
+            copy = deepcopy(row)
+            copy["followers"]["microphone"].update(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                recovery_order(copy)
+
     def test_compact_positions_keep_shared_ambiguous_and_boundary_frames(self):
         from copy import deepcopy
         from capture_slice_report import compact_positions
@@ -110,6 +142,8 @@ class SliceSummary(TestCase):
         self.assertEqual(result["shared_boundary"], 1)
         self.assertEqual(result["flat_source_absent"], 5)
         self.assertEqual(result["flat_driver_unknown"], 5)
+        self.assertEqual(result["flat_order_unknown"], 5)
+        self.assertEqual(result["flat_packets_unknown"], 5)
         self.assertNotIn("flat_source_unknown", result)
         self.assertEqual([result["shared_worker_gap_"+k] for k in ("flat", "rise", "uncertain")], [5, 10, 15])
         for bad in ({"worker": 14, "boundary": 2}, {"worker": 16, "boundary": -1},
