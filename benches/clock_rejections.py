@@ -75,14 +75,67 @@ def check_windows(windows, positions, count, sizes):
         raise ValueError("repeat windows disagree with packet counts")
 
 
+def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
+    """Validate both sides of each retained repeat at the instant of rejection."""
+    count = summary["reported"]
+    header = re.fullmatch(rf"{name} repeat snapshots: (\d{{1,2}}) retained, (\d{{1,20}}) omitted", lines[0])
+    if (not header or "windows" not in summary or int(header[1]) != min(count, 64)
+            or int(header[2]) != count-int(header[1]) or len(lines) != 1+int(header[1])):
+        raise ValueError("incomplete repeat snapshots")
+    fields = ("open", "occupied", "passed", "expired", "pending")
+    other = ("equal", "different", "passed", "expired", "holes", "pending")
+    pattern = (rf"{name} repeat snapshot: packet (\d{{1,20}}) for (\d{{1,20}}) frames, gap "
+               + ", ".join(r"(\d{1,20}) "+k for k in fields)
+               + ", return " + ", ".join(r"(\d{1,20}) "+k for k in other))
+    remaining = dict(**summary["positions"], **{k: summary["windows"][k] for k in ("open", "occupied", "intact")})
+    hidden = summary["windows"]["unavailable"]
+    previous = -1
+    result = []
+    for line in lines[1:]:
+        if not (m := re.fullmatch(pattern, line)):
+            raise ValueError("invalid repeat snapshot")
+        p, n, *values = map(int, m.groups())
+        if (not previous < p < sizes["packets"] or not max(97, sizes["min_frames"]) <= n <= sizes["max_frames"]
+                or candidates.get(p) != n and (p <= last or not omitted)):
+            raise ValueError("repeat snapshot differs from rejected packet")
+        previous = p
+        gap = dict(zip(fields, values[:5], strict=True))
+        returned = dict(zip(other, values[5:], strict=True))
+        if (sum(gap.values()) != n or sum(returned.values()) != n
+                or returned["passed"] and gap["passed"] != n
+                or returned["expired"] and gap["passed"]+gap["expired"] != n
+                or gap["pending"] and returned["pending"] != n):
+            raise ValueError("inconsistent repeat retention")
+        unavailable = n-returned["equal"]-returned["different"]
+        intact = gap["open"] == n and not unavailable
+        for k in ("open", "occupied"):
+            remaining[k] -= gap[k]
+        for k in ("equal", "different"):
+            remaining[k] -= returned[k]
+        remaining["unavailable"] -= unavailable
+        remaining["intact"] -= int(intact)
+        hidden -= n-gap["open"]-gap["occupied"]
+        result.append(dict(packet=p, frames=n, gap=gap, returned=returned, intact=intact))
+    if min(hidden, *remaining.values()) < 0:
+        raise ValueError("snapshot exceeds live totals")
+    check_windows(dict(open=remaining["open"], occupied=remaining["occupied"],
+                       unavailable=hidden, intact=remaining["intact"]),
+                  {k: remaining[k] for k in ("equal", "different", "unavailable")}, int(header[2]), sizes)
+    return dict(rows=result, omitted=int(header[2]))
+
+
 def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     """Bound the live count using delivery indices, independent of driver ticks."""
     result = repeat_summary(text, name, sizes)
+    lines = [s for s in text.splitlines() if s.startswith(f"{name} repeat snapshot")]
     if result is None:
+        if lines:
+            raise ValueError("snapshot without repeat count")
         return None
     count = result["reported"]
     fixed = sizes["min_frames"] == sizes["max_frames"]
     last = max(rows, default=-1)
+    candidates = {}
     located = possible = unknown = 0
     for gap, packet in zip(gaps, returns, strict=True):
         length = gap["prior_frames"]
@@ -98,12 +151,15 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
             continue
         if row["start"] != gap["start"]+length:
             raise ValueError("rejected repeat disagrees with return position")
+        candidates[packet+1] = length
         possible += 1
         # A variable-sized stream does not tell us the accepted return's size.
         located += fixed
     upper = possible + min(omitted, unknown)
     if not located <= count <= upper:
         raise ValueError("rejected repeat count disagrees with packet order")
+    if lines:
+        result["snapshots"] = repeat_snapshots(lines, name, sizes, result, candidates, last, omitted)
     return dict(result, located=located, upper=upper)
 
 

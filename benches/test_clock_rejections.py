@@ -182,6 +182,51 @@ microphone rejected repeated starts immediately after one-packet gaps: 1"""
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 read(bad)
 
+    def test_per_packet_snapshots_match_both_global_inventories(self):
+        text = """system rejected repeated starts immediately after one-packet gaps: 2
+system rejected repeat positions: 128 equal, 96 different, 32 unavailable
+system rejected repeat windows: 128 open, 0 occupied, 128 unavailable, 1 intact pairs
+system repeat snapshots: 2 retained, 0 omitted
+system repeat snapshot: packet 2 for 128 frames, gap 128 open, 0 occupied, 0 passed, 0 expired, 0 pending, return 128 equal, 0 different, 0 passed, 0 expired, 0 holes, 0 pending
+system repeat snapshot: packet 6 for 128 frames, gap 0 open, 0 occupied, 128 passed, 0 expired, 0 pending, return 0 equal, 96 different, 32 passed, 0 expired, 0 holes, 0 pending"""
+        gaps = [dict(start=p*128, frames=128, prior_frames=128) for p in (1, 5)]
+        rows = {p: (dict(start=p*128, frames=128, start_step=0, reasons=[]), 0) for p in (2, 6)}
+
+        def read(log):
+            return repeat_count(log, "system", self.sizes, gaps, [1, 5], rows, 0)
+
+        first, second = read(text)["snapshots"]["rows"]
+        self.assertTrue(first["intact"])
+        self.assertFalse(second["intact"])
+        self.assertEqual(second["returned"]["passed"], 32)
+        self.assertEqual(second["gap"]["passed"], 128)
+        for old, new in (("packet 6", "packet 7"), ("packet 6", "packet 2"), ("2 retained", "1 retained"),
+                         ("0 omitted", "1 omitted"), ("96 different, 32 passed", "95 different, 32 passed"),
+                         ("128 passed", "127 passed"), ("128 passed, 0 expired", "0 passed, 128 expired"),
+                         ("128 equal, 0 different", "127 equal, 1 different"), ("1 intact", "0 intact")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read(text.replace(old, new))
+        with self.assertRaises(ValueError):
+            read(text.split("system repeat snapshot: packet 6")[0])
+        with self.assertRaises(ValueError):
+            read(text[text.index("system repeat snapshots"):])
+
+    def test_prefix_leaves_a_valid_omitted_repeat(self):
+        from clock_rejections import repeat_snapshots
+        sizes = dict(packets=300, min_frames=128, max_frames=128)
+        rows = {3*i+2: 128 for i in range(64)}
+        lines = ["system repeat snapshots: 64 retained, 1 omitted"] + [
+            f"system repeat snapshot: packet {p} for 128 frames, gap 128 open, 0 occupied, 0 passed, "
+            "0 expired, 0 pending, return 0 equal, 128 different, 0 passed, 0 expired, 0 holes, 0 pending"
+            for p in rows]
+        info = dict(reported=65, positions=dict(equal=0, different=65*128, unavailable=0),
+                    windows=dict(open=65*128, occupied=0, unavailable=0, intact=65))
+        result = repeat_snapshots(lines, "system", sizes, info, rows, max(rows), 1)
+        self.assertEqual((len(result["rows"]), result["omitted"]), (64, 1))
+        info["windows"]["intact"] -= 1
+        with self.assertRaises(ValueError):
+            repeat_snapshots(lines, "system", sizes, info, rows, max(rows), 1)
+
     def test_rejected_prior_and_return_cannot_count_as_a_repeat(self):
         with self.assertRaisesRegex(ValueError, "packet order"):
             annotate(self.text+"\nsystem rejected repeated starts immediately after one-packet gaps: 1",

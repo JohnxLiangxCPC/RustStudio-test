@@ -146,7 +146,7 @@ mod tests {
             stats.dispatch.repeat_windows.enable_trace();
             let mut input = ClockedInput::default();
             let pcm = [[0.25; 2]; 128];
-            stats.observe(&mut input, gap - 128, &pcm, false);
+            stats.observe(&mut input, gap - 128, &[[0.5; 2]; 128], false);
             stats.observe(&mut input, gap + 128, &pcm, false);
             let mut out = [[0.0; 2]; FRAMES];
             input.read(0, &mut out);
@@ -158,9 +158,19 @@ mod tests {
             assert_eq!((row.consumed, row.different), (consumed, 128 - consumed));
             assert_eq!(trace.intact, u64::from(passed == 0));
             assert_eq!(input.consumed_until(), 480);
-            assert_eq!(input.read(480, &mut out) as u64, 128 - consumed);
-            let received = out.iter().filter(|&&s| s == pcm[0]).count();
-            assert_eq!(received, 128 - consumed as usize);
+            let prior = gap.saturating_sub(480).min(128);
+            assert_eq!(input.read(480, &mut out) as u64, prior + 128 - consumed);
+            for (i, sample) in out.iter().enumerate() {
+                let at = 480 + i as u64;
+                let expected = if (gap - 128..gap).contains(&at) {
+                    0.5
+                } else if (gap + 128..gap + 256).contains(&at) {
+                    0.25
+                } else {
+                    0.0
+                };
+                assert_eq!(*sample, [expected; 2]);
+            }
         }
     }
 
