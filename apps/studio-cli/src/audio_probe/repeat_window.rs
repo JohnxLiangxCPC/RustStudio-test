@@ -35,6 +35,14 @@ impl Windows {
         self.rows.get_or_insert_with(|| Vec::with_capacity(LIMIT));
     }
 
+    pub(super) fn confirms(&self, packet: u64, size: u64, total: u64) -> bool {
+        self.omitted == 0
+            && self.rows.as_ref().is_some_and(|rows| {
+                rows.len() as u64 == total
+                    && rows.iter().any(|r| r.packet == packet && r.size == size)
+            })
+    }
+
     pub(super) fn record(
         &mut self,
         input: &ClockedInput,

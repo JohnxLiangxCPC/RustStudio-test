@@ -1170,8 +1170,7 @@ pub(in crate::audio_probe) fn recording_waits(
                     graph.rejections.write_repeat_mix(
                         out,
                         name,
-                        graph.trace.as_deref().unwrap_or_default(),
-                        source.dispatch.rejected_repeat_after_gap,
+                        &source.dispatch,
                         origin..origin + report.expected,
                         losses,
                     )?;
