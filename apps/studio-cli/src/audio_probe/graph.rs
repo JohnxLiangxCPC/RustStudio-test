@@ -1951,6 +1951,11 @@ impl Stats {
             "{name} pause markers: {} of {gaps} forward gaps with a stream pause",
             self.pause_marked
         )?;
+        writeln!(
+            out,
+            "{name} empty markers: {} of {gaps} forward gaps with an EMPTY chunk",
+            self.empty_marked
+        )?;
         if self.empty_marked > 0 {
             writeln!(
                 out,

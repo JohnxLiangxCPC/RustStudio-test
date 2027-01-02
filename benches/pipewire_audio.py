@@ -50,6 +50,18 @@ def graph_markers(output, name, gaps):
                 or not count <= frames <= count*9600):
             raise ValueError(f"inconsistent {name} all-zero returns")
         result["empty_zero_returns"] = dict(packets=count, frames=frames)
+    reads = [line for line in output.splitlines() if line.startswith(f"{name} first zero return")]
+    if reads:
+        pattern = (rf"{name} first zero return positions: before gain (\d+) zero, (\d+) with signal, "
+                   r"(\d+) missing, (\d+) unchecked")
+        row = re.fullmatch(pattern, reads[0]) if len(reads) == 1 else None
+        if not row or not returns or not count:
+            raise ValueError(f"invalid {name} first zero return")
+        read = dict(zip(("zero", "signal", "missing", "unchecked"), map(int, row.groups()), strict=True))
+        length = sum(read.values())
+        if not 1 <= length <= 9600 or not count-1 <= frames-length <= (count-1)*9600:
+            raise ValueError(f"inconsistent {name} first zero return length")
+        result["first_empty_zero_read"] = read
     if re.search(r"^(system|microphone) pause markers", output, re.M):
         rows = [line for line in output.splitlines() if line.startswith(f"{name} pause markers")]
         pattern = rf"{name} pause markers: (\d+) of {gaps} forward gaps with a stream pause"

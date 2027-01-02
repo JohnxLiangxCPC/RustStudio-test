@@ -44,6 +44,24 @@ microphone raw gap stream pauses: 2 of 3 gaps"""
             with self.assertRaises(ValueError):
                 parse(self.text+invalid)
 
+    def test_first_zero_return_read_requires_one_possible_packet(self):
+        header = "\nmicrophone all-zero returns: 1 of 1 EMPTY-marked gaps, 128 raw frames before clock acceptance"
+        read = "\nmicrophone first zero return positions: before gain 80 zero, 16 with signal, 8 missing, 24 unchecked"
+        def parse(text):
+            return graph_markers(self.text+text, "microphone", 3)
+        self.assertNotIn("first_empty_zero_read", parse(header))
+        self.assertEqual(parse(header+read)["first_empty_zero_read"],
+                         dict(zero=80, signal=16, missing=8, unchecked=24))
+        for bad in (read, header+read+read, header+read.replace("80", "81"), header+read.replace("80", "79"),
+                    header+read.replace("missing", "zero"), header.replace("1 of", "0 of").replace("128", "0")+read):
+            with self.assertRaises(ValueError):
+                parse(bad)
+        two = self.text.replace("1 of 3 forward gaps with an EMPTY", "2 of 3 forward gaps with an EMPTY")
+        two += header.replace("1 of 1", "2 of 2")
+        with self.assertRaises(ValueError):
+            graph_markers(two+read, "microphone", 3)
+        graph_markers(two.replace("128", "129")+read, "microphone", 3)
+
     def test_archived_and_saved_clipboard_rows(self):
         graph = dict(driver_matches=3, unmapped_gaps=0, **graph_markers(self.text, "microphone", 3))
         dequeue = dict(late_intervals=3, late_with_gap=3, max_excess_us=9500,
