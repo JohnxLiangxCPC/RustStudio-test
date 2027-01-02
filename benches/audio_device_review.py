@@ -515,6 +515,46 @@ def stopped(report):
     return result
 
 
+def restart_change(baseline, restarted):
+    """Fresh minus baseline, using each completed take's own clocks and denominators."""
+    if any("offline_replay" in take["limitations"] for take in (baseline, restarted)):
+        return None
+
+    def delta(old, new, scale, numerator, denominator):
+        a, b = old[denominator], new[denominator]
+        if not a or not b:
+            return None
+        return (new[numerator]*a-old[numerator]*b)*scale/(a*b)
+
+    def missing(key, name=None):
+        def row(take):
+            source = take["tracks"][name] if name else take
+            return dict(lost=source[key], total=take["mixed_frames"])
+        return delta(row(baseline), row(restarted), 60_000, "lost", "total")
+
+    result = dict(any_missing_ms_per_minute=missing("any_missing"),
+                  both_missing_ms_per_minute=missing("both_missing"))
+    for name in INPUTS:
+        old, new = (take["tracks"][name] for take in (baseline, restarted))
+        values = dict(missing_ms_per_minute=missing("missing", name), clock_mean_ppm=None,
+                      rejected_per_1000_packets=None, gap_wait_reached_percentage_points=None)
+        if old["clock"] and new["clock"]:
+            values["clock_mean_ppm"] = new["clock"]["mean_ppm"]-old["clock"]["mean_ppm"]
+        if "packet_counts" in old and "packet_counts" in new:
+            values["rejected_per_1000_packets"] = delta(
+                old["packet_counts"], new["packet_counts"], 1000, "rejected", "raw")
+        if "runnable_waits" in old and "runnable_waits" in new:
+            values["gap_wait_reached_percentage_points"] = delta(
+                old["runnable_waits"]["gap"], new["runnable_waits"]["gap"], 100, "reached", "measured")
+        result[name] = values
+
+    result["worker_wait_ms_per_second"] = None
+    if all(take.get("worker", {}).get("wait_observed") for take in (baseline, restarted)):
+        result["worker_wait_ms_per_second"] = delta(
+            baseline["worker"], restarted["worker"], 1000, "runnable_wait_ns", "elapsed_ns")
+    return result
+
+
 def review(baseline, origin, *, permission=None, hotplug=None):
     hour = capture(baseline, baseline=True)
     recovery = {}
@@ -522,7 +562,9 @@ def review(baseline, origin, *, permission=None, hotplug=None):
         if reports is None:
             continue
         prefix, restart = reports
-        recovery[event] = dict(interrupted=stopped(prefix), restarted=capture(restart, baseline=False))
+        fresh = capture(restart, baseline=False)
+        recovery[event] = dict(interrupted=stopped(prefix), restarted=fresh,
+                               restart_change=restart_change(hour, fresh))
     complete = len(recovery) == 2 and all(not item["restarted"]["limitations"] for item in recovery.values())
     return dict(declared_origin=origin, baseline=hour, recovery=recovery,
                 physical_hour_for_review=origin == "physical" and not hour["limitations"],

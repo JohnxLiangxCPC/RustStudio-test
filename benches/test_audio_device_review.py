@@ -895,6 +895,59 @@ microphone mix loss: {end-384} for 128 frames, observed"""
         with self.assertRaises(ValueError):
             review(row, "synthetic")
 
+    def test_restart_change_uses_independent_mix_packet_and_worker_durations(self):
+        baseline, restart = fixture(60), fixture(6)
+        for row, missing, shared, elapsed, wait, rejected in (
+                (baseline, (480, 960), 480, 61, 61_000_000, 1),
+                (restart, (96, 48), 0, 8, 24_000_000, 2)):
+            row.update(both_missing=shared, worker=dict(elapsed_ns=elapsed*10**9, runtime_ns=0,
+                                                       runnable_wait_ns=wait, timeslices=12))
+            for name, loss in zip(("system", "microphone"), missing):
+                track = row[name]
+                dropped = rejected if name == "system" else 0
+                packets = track["coverage"]["accepted"]//480+dropped
+                track.update(missing=loss, holes=loss, packet_counts=dict(raw=packets, rejected=dropped),
+                             packet_sizes=dict(raw_frames=packets*480, minimum=480, maximum=480,
+                                               rejected_frames=dropped*480, changes=0))
+        restart["system"]["clock"].update(elapsed_ticks=6*RATE-1, mean_ppm=3.47)
+        data = review(baseline, "synthetic", permission=(prefix(), restart), hotplug=(prefix(), fixture(7)))
+        delta = data["recovery"]["permission"]["restart_change"]
+        self.assertEqual(delta["system"]["missing_ms_per_minute"], 10)
+        self.assertEqual(delta["microphone"]["missing_ms_per_minute"], -10)
+        self.assertEqual(delta["both_missing_ms_per_minute"], -10)
+        self.assertEqual(delta["any_missing_ms_per_minute"], 10)
+        self.assertEqual(delta["worker_wait_ms_per_second"], 2)
+        self.assertEqual(delta["system"]["clock_mean_ppm"], 3.47)
+        self.assertAlmostEqual(delta["system"]["rejected_per_1000_packets"], 2000/603-1000/6002)
+        self.assertEqual(delta["microphone"]["rejected_per_1000_packets"], 0)
+        other = data["recovery"]["hotplug"]["restart_change"]
+        self.assertIsNone(other["worker_wait_ms_per_second"])
+        self.assertIsNone(other["system"]["rejected_per_1000_packets"])
+        restart["worker"]["runnable_wait_ns"] = 0
+        data = review(baseline, "unknown", hotplug=(prefix(), restart))
+        self.assertIsNone(data["recovery"]["hotplug"]["restart_change"]["worker_wait_ms_per_second"])
+
+    def test_restart_omits_unobserved_clock_and_gap_wait_comparisons(self):
+        baseline, restart = fixture(60), fixture(6)
+        for row, reached in ((baseline, 1), (restart, 0)):
+            for name in ("system", "microphone"):
+                packets = row[name]["coverage"]["accepted"]//480
+                row[name].update(timestamp_gaps=3, runnable_waits=dict(
+                    packets=packets, gap=dict(below=2-reached, reached=reached, unavailable=1),
+                    contiguous=dict(below=packets-4, reached=0, unavailable=0),
+                    other=dict(below=0, reached=0, unavailable=0)))
+                if name == "microphone":
+                    row[name]["runnable_waits"]["gap"] = dict(below=0, reached=0, unavailable=3)
+        del restart["microphone"]["coverage"]
+        restart["microphone"]["clock"] = None
+        value = review(baseline, "synthetic", hotplug=(prefix(), restart))["recovery"]["hotplug"]["restart_change"]
+        self.assertEqual(value["system"]["gap_wait_reached_percentage_points"], -50)
+        self.assertIsNone(value["microphone"]["gap_wait_reached_percentage_points"])
+        self.assertIsNone(value["microphone"]["clock_mean_ppm"])
+        replay = dict(fixture(6), report_type="offline_clock_replay")
+        data = review(baseline, "unknown", permission=(prefix(), replay))
+        self.assertIsNone(data["recovery"]["permission"]["restart_change"])
+
     def test_scheduler_counts_belong_to_one_dual_input_take(self):
         def with_waits(seconds):
             row = fixture(seconds)
