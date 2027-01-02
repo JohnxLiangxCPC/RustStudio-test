@@ -813,8 +813,8 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
                     from compact_xruns import analyze
                     stage = report["stage"]
                     report["stage"] = "compact profiler"
-                    report["compact_xruns"] = analyze(*profile, points, packet_text, report["input_sizes"],
-                                                      summary, tracks, ranges)
+                    report["compact_xruns"], report["compact_shared"] = analyze(
+                        *profile, points, packet_text, report["input_sizes"], summary, tracks, ranges)
                     report["stage"] = stage
         elif packet_text is not None:
             report["stage"] = "packet clocks"

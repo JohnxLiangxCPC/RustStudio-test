@@ -198,15 +198,22 @@ def endpoint_span(history, by_frame, edge):
     return a, left[-1], right[0], b
 
 
+def counter_change(counts, span):
+    if span is None:
+        return "unknown"
+    a, start, stop, b = span
+    low = counts[stop]-counts[start]
+    high = counts[b]-counts[a]
+    return "rise" if low else "possible" if high else "flat"
+
+
 def endpoint_change(history, counts, by_frame, edge):
     """Bound the gap itself, excluding the follow-up cycle used by scope()."""
     span = endpoint_span(history, by_frame, edge)
     if span is None:
         return "unknown", "unbounded"
     a, start, stop, b = span
-    low = counts[stop]-counts[start]
-    high = counts[b]-counts[a]
-    state = "rise" if low else "possible" if high else "flat"
+    state = counter_change(counts, span)
     if a != start or stop != b:
         return state, "repeated_endpoint"
     # Classify timestamp spacing between the endpoints. The first
@@ -272,6 +279,10 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
             raise ValueError("unordered capture history")
         by_frame[ticks(cycle["stamp"])].append(i)
         counts.append(cycle["inputs"][node])
+    if any(b < a for a, b in zip(counts, counts[1:])):
+        raise ValueError("capture counter reset")
+    for edge in edges:
+        edge["xrun_change"] = counter_change(counts, endpoint_span(history, by_frame, edge))
     start = next((i for i, c in enumerate(history) if c == worker[0]), None)
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
@@ -345,6 +356,28 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
                 channel_edges=list(channels.values()))
 
 
+def shared_losses(tracks, ranges):
+    """Count common missing positions once, even if the input gaps have different owners."""
+    def classify(part, name):
+        owners = part[name]["gaps"]
+        if len(owners) != 1:
+            return ("multiple" if owners else "no_gap", "unknown", None)
+        edge = tracks[name]["gaps"][owners[0]]
+        ticks = edge["before"], edge["after"]
+        return WAITS[edge["wait_class"]], edge["xrun_change"], ticks
+
+    groups = Counter()
+    for part in ranges:
+        if not all(name in part for name in INPUTS):
+            continue
+        (sw, sx, s), (mw, mx, m) = (classify(part, name) for name in INPUTS)
+        same = None if s is None or m is None else s == m
+        groups[sw, sx, mw, mx, same] += part["frames"]
+    return [dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
+                 same_ticks=same, frames=frames)
+            for (sw, sx, mw, mx, same), frames in groups.items()]
+
+
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
     first, last = points
     profile = dict(separate="shared")
@@ -381,4 +414,9 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
             raise ValueError("inconsistent full capture accounting")
         result[name] = dict(view, cycles=info["cycles"], frames=info["step_frames"], xruns=info["xruns"],
                             observed=phases)
-    return result
+    shared = shared_losses(tracks, ranges)
+    total = sum(row["frames"] for row in shared)
+    for view in result.values():
+        if sum(v["shared"] for phase in view["observed"]["loss"].values() for v in phase.values()) != total:
+            raise ValueError("shared loss disagrees with input phases")
+    return result, shared

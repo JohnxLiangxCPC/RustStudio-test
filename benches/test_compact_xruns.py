@@ -290,6 +290,34 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(result["channel_edges"], [dict(period="other", prior="verified",
                                                         returned="partial_zero", missing=80, shared=48)])
 
+    def test_shared_frames_match_both_waits_without_guessing_ownership(self):
+        a = dict(before=144, after=432, wait_class="S", xrun_change="flat")
+        b = dict(a, wait_class="L", xrun_change="possible")
+        c = dict(a, after=576, wait_class="U", xrun_change="unknown")
+        tracks = dict(system=dict(gaps=[a]), microphone=dict(gaps=[b, c]))
+        ranges = [dict(frames=n, system=dict(gaps=s), microphone=dict(gaps=m))
+                  for n, s, m in [(16, [0], [0]), (24, [0], [1]), (32, [0], [0]), (8, [], [0, 1])]]
+        ranges.append(dict(frames=20, system=dict(gaps=[0])))
+        first, second, last = compact.shared_losses(tracks, ranges)
+        system = dict(wait="below", xruns="flat")
+        self.assertEqual(first, dict(frames=48, same_ticks=True, system=system,
+                                     microphone=dict(wait="reached", xruns="possible")))
+        self.assertEqual(second, dict(frames=24, same_ticks=False, system=system,
+                                      microphone=dict(wait="unavailable", xruns="unknown")))
+        self.assertEqual(last, dict(frames=8, same_ticks=None, system=dict(wait="no_gap", xruns="unknown"),
+                                    microphone=dict(wait="multiple", xruns="unknown")))
+        self.assertEqual(compact.shared_losses(tracks, ranges[-1:]), [])
+
+    def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
+        history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
+                   for i, (t, c) in enumerate(zip([0, 1, 1, 2, 3, 4, 5], [0, 0, 1, 1, 1, 2, 2]))]
+        edges = [dict(before=i*144, after=j*144) for i, j in ((0, 1), (1, 3), (2, 3), (2, 4))]
+        compact.loss_phases("system", "node", history, history[2:5], edges, [])
+        self.assertEqual([edge["xrun_change"] for edge in edges], ["unknown", "possible", "flat", "rise"])
+        history[-1]["inputs"]["node"] = 1
+        with self.assertRaisesRegex(ValueError, "counter reset"):
+            compact.loss_phases("system", "node", history, history[2:5], edges, [])
+
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
         self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")
