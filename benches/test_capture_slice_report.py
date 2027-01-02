@@ -62,6 +62,53 @@ class SliceSummary(TestCase):
                                              cpu_ns=570_000_000, wait_ns=0, slices=300))
         return self.rows
 
+    def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
+        from copy import deepcopy
+
+        rows = self.ordinary_rows()
+        for i, row in enumerate(rows):
+            if i in (1, 2):
+                row["capture_slice"] = dict(mode="native", active_ns=500000, leader_ns=2100000)
+            row.update(stage="compact coverage", profiler=True, gap_trace=True, locks=[], released_locks=[],
+                       compact_audio={}, compact_source=dict(verified=12), compact_gaps={}, compact_xruns={})
+            n = row["capture"]["both"]
+            row["compact_shared"] = [dict(frames=n)] if n else []
+            for name in ("system", "microphone"):
+                row["input_sizes"][name]["packets"] = 20
+                row["compact_gaps"][name] = dict(
+                    mix=dict(detailed=n, ambiguous=0, unmatched=0), repeats=dict(pairs=1, rejected=1),
+                    rejection_dispatch=dict(omitted=0, below=1))
+                stream = [0, 128, None, 0][i]
+                pair = dict(deliveries=dict(packet=2, rejected_step=0),
+                            clocks=dict(current=dict(start=0, graph=0, stream=stream)))
+                row["compact_xruns"][name] = dict(
+                    xruns=i, increments=dict(remainder=i), repeat_windows=[pair],
+                    windows=dict(below=dict(neither=dict(gaps=1, missing=n))),
+                    observed=dict(deltas=dict(worker=i), loss=dict(worker=dict(unique=dict(missing=n, shared=n)))))
+        result = compare(rows, compact=True)
+        self.assertEqual(result["inherited"]["system_worker_xruns"], 3)
+        self.assertEqual(result["inherited"]["system_stream_unchanged"], 2)
+        self.assertEqual(result["inherited"]["microphone_below"], 128)
+        self.assertEqual(result["inherited"]["shared"], 128)
+        self.assertEqual(result["native"]["microphone_stream_unknown"], 1)
+        self.assertEqual(result["native"]["microphone_stream_advanced"], 1)
+        self.assertEqual(result["native"]["cpu_ms_per_second"], [10, 10])
+        for path, value in (("stage", "complete"), ("profiler", False), ("compact_source verified", 0),
+                            ("compact_xruns system xruns", 2), ("compact_gaps microphone repeats pairs", 0),
+                            ("compact_xruns system windows below neither missing", 129),
+                            ("compact_xruns microphone observed loss worker unique shared", 127),
+                            ("compact_gaps system rejection_dispatch omitted", 1), ("compact_shared", [])):
+            copy = deepcopy(rows)
+            target = copy[0]
+            *prefix, key = path.split()
+            for k in prefix:
+                target = target[k]
+            target[key] = value
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                compare(copy, compact=True)
+        with self.assertRaises(ValueError):
+            compare(rows, compact=True, ordinary=True)
+
     def test_counter_bounds_round_outwards_without_claiming_xrun_coverage(self):
         rows = self.ordinary_rows()
         rows[0]["capture_schedule"]["wait_ns"] = 114_000_001

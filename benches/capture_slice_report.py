@@ -21,12 +21,79 @@ def counter_schedule(take, *, packet_clocks):
                 "aac_cuts", "aac_losses", "node_logs", "encoder_activity"}.intersection(take)):
         mode = "packet clock" if packet_clocks else "ordinary"
         raise ValueError(f"expected {mode} recording without profiler evidence")
-    schedule = take["capture_schedule"]
+    return counter_bounds(take["capture_schedule"])
+
+
+def counter_bounds(schedule):
     start, stop = schedule["inner_ns"], schedule["outer_ns"]
     if (not 56_000_000_000 <= start <= stop <= 58_000_000_000 or schedule["slices"] <= 0
             or schedule["cpu_ns"] > stop):
         raise ValueError("inconsistent capture counter interval")
     return {k: schedule[k] for k in ("inner_ns", "outer_ns", "wait_ns", "cpu_ns", "slices")}
+
+
+def compact_schedule(take):
+    """Use only the worker interval for xruns and both counter reads for rates."""
+    if (take.get("profiler") is not True or take.get("gap_trace") is not True
+            or take["capture_slice"]["mode"] not in ("inherited", "native")
+            or take.get("locks") != [] or take.get("released_locks") != []
+            or not isinstance(take.get("compact_audio"), dict) or take["compact_source"]["verified"] <= 0
+            or {"packets", "cycles", "worker", "paired_workers"}.intersection(take)):
+        raise ValueError("need uninterrupted numbered compact captures with stable startup slices")
+    result = counter_bounds(take["capture_schedule"])
+    if sum(g["frames"] for g in take["compact_shared"]) != take["capture"]["both"]:
+        raise ValueError("inconsistent shared loss")
+    for name in ("system", "microphone"):
+        view = take["compact_xruns"][name]
+        gaps = take["compact_gaps"][name]
+        observed = view["observed"]
+        counts = gaps["repeats"]
+        pairs = view["repeat_windows"]
+        if (counts is None or pairs is None or gaps["rejection_dispatch"]["omitted"]
+                or len(pairs) != counts["pairs"] or len(pairs) > counts["rejected"]
+                or counts["rejected"] != sum(gaps["rejection_dispatch"].values())
+                or view["xruns"] != observed["deltas"]["worker"]
+                or view["xruns"] != sum(view["increments"].values())):
+            raise ValueError("incomplete repeat inventory or worker xrun coverage")
+        check_counts(view["increments"])
+        check_counts(gaps["rejection_dispatch"])
+        check_counts(gaps["mix"])
+        loss = take["capture"][name]
+        phases = [v for phase in observed["loss"].values() for v in phase.values()]
+        if (sum(gaps["mix"].values()) != loss or sum(v["missing"] for v in phases) != loss
+                or sum(v["shared"] for v in phases) != take["capture"]["both"]):
+            raise ValueError("inconsistent compact phase loss")
+        missing = dict.fromkeys(("below", "reached", "unavailable"), 0)
+        for wait, states in view["windows"].items():
+            if wait not in missing:
+                raise ValueError("unknown capture wait")
+            for values in states.values():
+                check_counts(values)
+                missing[wait] += values["missing"]
+        unassigned = gaps["mix"]["ambiguous"] + gaps["mix"]["unmatched"]
+        if sum(missing.values()) + unassigned != loss:
+            raise ValueError("inconsistent compact wait coverage")
+        last = -1
+        still = advanced = unknown = 0
+        for pair in pairs:
+            packet = pair["deliveries"]["packet"]
+            step = pair["clocks"]["current"]
+            if (not last < packet < take["input_sizes"][name]["packets"]
+                    or step["start"] != 0 or step["graph"] != pair["deliveries"]["rejected_step"]):
+                raise ValueError("inconsistent repeat clocks")
+            last = packet
+            if step["stream"] is None:
+                unknown += 1
+            elif step["stream"] == 0:
+                still += 1
+            else:
+                check_counts(dict(stream=step["stream"]))
+                advanced += 1
+        metrics = dict(worker_xruns=view["xruns"], rejected=counts["rejected"], repeats=len(pairs),
+                       stream_unchanged=still, stream_advanced=advanced, stream_unknown=unknown,
+                       unassigned=unassigned, **missing)
+        result.update({name+"_"+k: v for k, v in metrics.items()})
+    return result
 
 
 def packet_schedule(take):
@@ -252,25 +319,26 @@ def check_counts(values):
         raise ValueError("invalid observation counters")
 
 
-def measure(take, *, ordinary=False, packet_clocks=False):
-    if ordinary and packet_clocks:
+def measure(take, *, ordinary=False, packet_clocks=False, compact=False):
+    if sum((ordinary, packet_clocks, compact)) > 1:
         raise ValueError("choose one recording mode")
-    if take["stage"] != "complete" or "discontinuity" in take:
+    if take["stage"] != ("compact coverage" if compact else "complete") or "discontinuity" in take:
         raise ValueError("incomplete capture or broken clock")
     mode, settings, totals = recording_conditions(take)
     if take.get("slice_cycles_only"):
         raise ValueError("use cycle controls for two-checkpoint profiles")
     read = packet_schedule if packet_clocks else ordinary_schedule if ordinary else profiled_schedule
-    observations = read(take)
+    observations = compact_schedule(take) if compact else read(take)
     check_counts(observations)
     totals.update(observations)
     return mode, settings, totals
 
 
-def compare(takes, *, ordinary=False, packet_clocks=False):
+def compare(takes, *, ordinary=False, packet_clocks=False, compact=False):
     if len(takes) != 4:
         raise ValueError("expected four captures")
-    modes, settings, rows = zip(*(measure(t, ordinary=ordinary, packet_clocks=packet_clocks) for t in takes))
+    modes, settings, rows = zip(*(measure(t, ordinary=ordinary, packet_clocks=packet_clocks, compact=compact)
+                                  for t in takes))
     if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("expected a balanced four-take order")
     if len(set(settings)) != 1:
@@ -284,7 +352,7 @@ def compare(takes, *, ordinary=False, packet_clocks=False):
         result[mode] = dict(totals)
         for metric in ("wait", "cpu"):
             key = metric+"_ms_per_second"
-            if ordinary or packet_clocks:
+            if ordinary or packet_clocks or compact:
                 # Round outwards to keep even sub-microsecond differences inside the bounds.
                 scaled = totals[metric+"_ns"]*1_000_000
                 low = scaled//totals["outer_ns"]
@@ -301,6 +369,7 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--ordinary", action="store_true", help="require two counter reads without graph tracing")
     modes.add_argument("--packet-clocks-only", action="store_true", help="compare recorder clocks without profiling")
+    modes.add_argument("--compact-xruns", action="store_true", help="compare numbered compact xrun captures")
     modes.add_argument("--player-locks", action="store_true", help="compare two periods with and without locking")
     args = parser.parse_args()
     try:
@@ -308,7 +377,8 @@ if __name__ == "__main__":
         if args.player_locks:
             result = compare_player_locks(data["takes"])
         else:
-            result = compare(data["takes"], ordinary=args.ordinary, packet_clocks=args.packet_clocks_only)
+            result = compare(data["takes"], ordinary=args.ordinary, packet_clocks=args.packet_clocks_only,
+                             compact=args.compact_xruns)
         print(json.dumps(result, indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))
