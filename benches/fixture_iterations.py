@@ -53,11 +53,9 @@ def attach(text, tracks):
     validate(tracks)
 
 
-def shared_window(left, right, orders, exits, duration):
+def shared_window(left, orders, exits, duration):
     """Compare one observed schedstat delta with all four notifications."""
     wait = left["wait_ns"]
-    if wait != right["wait_ns"]:
-        raise ValueError("different runnable waits for the same worker interval")
     if wait is None:
         return None
     if type(wait) is not int or wait < 0:
@@ -80,8 +78,27 @@ def shared_window(left, right, orders, exits, duration):
                 exit_minus_last_ns=[low-last, high-last])
 
 
-def pair(left, right):
-    """Called only for matched gaps at the same mix position and return cycle."""
+def recorded_spans(text, tracks):
+    """Count shared mix frames from the recorder, without assigning driver cycles."""
+    from full_hd_dispatch import shared_clocks
+
+    attach(text, tracks)
+    counts = dict(both=0, returning_only=0, system_first=0, mic_first=0, unknown=0)
+    limits = dict(within=0, above=0, unknown=0)
+    for (_, width), (a, left), (b, right) in shared_clocks(text, tracks):
+        if a is None or a != b:
+            continue
+        row = identity(left, right)
+        state = row["state"]
+        if state == "same":
+            state = "both" if row["same_prior"] else "returning_only"
+            limits[row["limit"]] += width
+        counts[state] += width
+    return dict(frames=counts, shared_wait=limits)
+
+
+def identity(left, right):
+    """Compare two traces of a shared loss without relying on the profiler."""
     dispatches = [g["dispatch"] for g in (left, right)]
     a, b = [d.get("iteration") for d in dispatches]
     if a is None or b is None:
@@ -90,6 +107,8 @@ def pair(left, right):
     if a["returning"] != b["returning"]:
         return dict(state="system_first" if a["returning"] < b["returning"] else "mic_first", **result)
     result["state"] = "same"
+    if result["same_prior"] and left["wait_ns"] != right["wait_ns"]:
+        raise ValueError("different runnable waits for the same worker interval")
     phases = [d.get("poll_ns") or {} for d in dispatches]
     if any("wait" not in p for p in phases):
         return dict(limit="unknown", **result)
@@ -98,6 +117,16 @@ def pair(left, right):
         if type(x) is not int or type(y) is not int or not 0 <= x == y < 2**32:
             raise ValueError("same iteration has different wait phases")
     result["limit"] = "within" if phases[0]["wait"] <= a["request_ms"]*10**6 else "above"
+    return result
+
+
+def pair(left, right):
+    """Called only for matched gaps at the same mix position and return cycle."""
+    result = identity(left, right)
+    if result["state"] != "same" or result["limit"] == "unknown":
+        return result
+    dispatches = [g["dispatch"] for g in (left, right)]
+    phases = [d["poll_ns"] for d in dispatches]
     orders = [d.get("order") or {} for d in dispatches]
     if any(not o for o in orders):
         return result
@@ -112,7 +141,7 @@ def pair(left, right):
     # Keep each route's own calibration bounds for signal and wake ordering.
     rows = [describe(g) for g in (left, right)]
     if result["same_prior"]:
-        result["window"] = shared_window(left, right, orders, exits, phases[0]["wait"])
+        result["window"] = shared_window(left, orders, exits, phases[0]["wait"])
     result["wakes"] = [r["state"] for r in rows]
     result["inside"] = [r.get("both_in_final") for r in rows]
     result["elapsed_ns"] = phases[0]["wait"]

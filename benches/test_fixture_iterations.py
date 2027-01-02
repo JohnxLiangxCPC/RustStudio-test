@@ -98,12 +98,42 @@ class PollIdentity(TestCase):
         attach(text.replace("4 to 5, request 10 ms", "unavailable"), tracks)
         self.assertIsNone(first["iteration"])
 
+    def test_recorder_counts_distinct_frames_without_profiler_evidence(self):
+        from fixture_iterations import recorded_spans
+
+        text = ""
+        tracks = {}
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 6 intervals, 0 omitted\n"
+            gaps = []
+            for i, (a, b) in enumerate(((1, 3), (4, 6), (7, 8), (10, 12), (13, 14), (15, 16))):
+                start = i*512 + int(name == "microphone" and i == 5)
+                text += f"{name} gap cycles: {start} to {start+256}, missing 128 input frames\n"
+                if name == "microphone":
+                    a += int(i == 1)
+                    b += int(i == 2)-int(i == 3)
+                d = dict(intervening=b-a-1, poll_ns=dict(before=1, wait=10**7+i, after=1))
+                gaps.append(dict(start=i*512, frames=128, prior_frames=128, shared_frames=128,
+                                 driver_step=256, wait_ns=0, dispatch=d))
+                entry = f"{a} to {b}, request 10 ms" if i != 4 else "unavailable"
+                text += f"{name} gap poll: {i} measured, poll request 10 ms\n"
+                text += f"{name} worker iteration: {i} {entry}\n"
+            tracks[name] = dict(gaps=gaps)
+        row = recorded_spans(text, tracks)
+        self.assertEqual(row["frames"], dict(both=128, returning_only=128, system_first=128,
+                                              mic_first=128, unknown=128))
+        self.assertEqual(row["shared_wait"], dict(within=128, above=128, unknown=0))
+        tracks["system"]["gaps"][0]["wait_ns"] = 1
+        with self.assertRaisesRegex(ValueError, "different runnable"):
+            recorded_spans(text, tracks)
+
     def test_complete_only_and_missing_timing(self):
         self.assertEqual(report(wide()), dict(stage="profile", verified=False))
         t = example()
         self.assertEqual(report(t)["states"], dict(unknown=2))
         for track in t["cycles"].values():
             for i, g in enumerate(track["gaps"]):
+                g.setdefault("wait_ns", 0)
                 g["dispatch"].update(iteration=dict(prior=i+1, returning=i+2, request_ms=10),
                                      poll_ns=dict(before=20, wait=1, after=10))
         self.assertEqual(report(t)["states"], dict(same=2))

@@ -690,6 +690,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 packets = packet_only(text, SECONDS * RATE)
                 verify_recorder(text, packets)
                 report["packet_clocks"] = verify_packet_clocks(text, packets)
+                from fixture_iterations import recorded_spans
+                report["worker_iterations"] = recorded_spans(text, packets)
+                if sum(report["worker_iterations"]["frames"].values()) != report["packet_clocks"]["matched"]:
+                    raise ValueError("worker iteration coverage disagrees with packet clocks")
                 report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
                 report["packets"] = packets
                 report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
@@ -829,8 +833,8 @@ def retain_labelled_packets(report, tracks, text):
                                              tracks["system"], report["rejections"]["system"])
     blocks = report["source_blocks"]
     blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
-    from fixture_iterations import attach as attach_iterations
-    attach_iterations(text, tracks)
+    from fixture_iterations import recorded_spans
+    report["worker_iterations"] = recorded_spans(text, tracks)
     from full_hd_dispatch import verify_recovery, verify_shared_callbacks, verify_spacing
     report["shared_callbacks"] = verify_shared_callbacks(text, tracks)
     report["shared_spacing"] = verify_spacing(text, tracks)
