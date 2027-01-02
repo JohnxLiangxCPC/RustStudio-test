@@ -384,6 +384,56 @@ def node_observation(cycle, node):
     return recovery, status, signal, awake, finish if status == "finished" and awake is not None else None
 
 
+ReturnWake = namedtuple("ReturnWake", "driver_to_callback follower")
+
+
+def return_wake(cycle, node, edge):
+    """Compare the local return callback with this observation's driver and input wakes."""
+    from pipewire_cycles import cycle_reference_ns
+
+    if cycle is None:
+        return ReturnWake("unmatched", None)
+    if recovery_flag(cycle) is not False:
+        # On recovery the driver can carry the forced completion time.
+        return ReturnWake("recovery" if recovery_flag(cycle) else "unknown_flags", None)
+    callback = edge.get("callback") or {}
+    if "from_cycle_ns" not in callback:
+        return ReturnWake("no_callback", None)
+    prior = callback["prior_frames"]
+    lo, hi = callback["from_cycle_ns"]
+    if (type(prior) is not int or prior <= 0 or type(lo) is not int or type(hi) is not int
+            or lo > hi or ticks(cycle["stamp"]) != edge["after"]):
+        raise ValueError("invalid return callback bounds")
+    # Keep the conservative rounding allowance already present in callback_window.
+    reference = cycle_reference_ns(edge["after"])
+    low, high = reference+lo, reference+hi
+    _, _, _, wake, finish = node_observation(cycle, node)
+    follower = "unavailable"
+    if finish is not None:
+        if high < wake:
+            follower = "before"
+        elif low > finish:
+            follower = "after"
+        elif wake <= low and high <= finish:
+            follower = "inside"
+        else:
+            follower = "uncertain"
+    _, _, _, driver, _ = node_observation(cycle, None)
+    if driver is None:
+        delay = "no_wake"
+    elif high < driver:
+        delay = "early"
+    elif low < driver:
+        delay = "uncertain"
+    elif (low-driver)*48000 >= prior*10**9:
+        delay = "reached"
+    elif (high-driver)*48000 < prior*10**9:
+        delay = "below"
+    else:
+        delay = "uncertain"
+    return ReturnWake(delay, follower)
+
+
 def trigger_spacing(cycles, start, end, node):
     """Compare adjacent submissions, without inferring an unobserved completion."""
     last, following = cycles[end], cycles[end+1]
@@ -580,6 +630,7 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         edge["xrun_change"] = counter_change(counts, span)
         unique = span and span[0] == span[1] and span[2] == span[3]
         edge["unique_clock"] = bool(unique)
+        edge["return_wake"] = return_wake(history[span[3]] if unique else None, node, edge)
         edge["wide_steps"] = wide_steps(history, span[0], span[3]) if unique else None
         edge["repeated_driver"] = repeated_driver(history, span[0], span[3]) if unique else ()
         if edge["repeated_driver"]:
@@ -826,7 +877,9 @@ def shared_losses(tracks, ranges):
                 if wide != mic["wide_steps"] or len(wide) != edge["driver_steps"].wide:
                     raise ValueError("inconsistent wide driver observations")
                 timing = edge["driver_steps"], callbacks, repeated, followers, wide
-        key = sw, sx, mw, mx, same, source, timing
+        wakes = tuple(tracks[name]["gaps"][part[name]["gaps"][0]].get("return_wake")
+                      if len(part[name]["gaps"]) == 1 else None for name in INPUTS)
+        key = sw, sx, mw, mx, same, source, timing, wakes
         groups[key] += part["frames"]
         if "mix_positions" in part:
             positions[key].update(part["mix_positions"])
@@ -837,9 +890,12 @@ def shared_losses(tracks, ranges):
             distances[key].update(split)
     rows = []
     for key, frames in groups.items():
-        sw, sx, mw, mx, same, source, timing = key
+        sw, sx, mw, mx, same, source, timing, wakes = key
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
+        for name, wake in zip(INPUTS, wakes, strict=True):
+            if wake is not None:
+                row[name]["return_wake"] = wake._asdict()
         if positions:
             if sum(positions[key].values()) != frames:
                 raise ValueError("incomplete shared position coverage")

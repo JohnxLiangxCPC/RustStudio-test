@@ -38,6 +38,44 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             with self.assertRaises(ValueError):
                 read(bad)
 
+    def test_return_callback_uses_valid_driver_wake_and_ordered_input_execution(self):
+        stamp = 12_000_000
+        def observed(start, stop):
+            return dict(signal=stamp+start-1, awake=stamp+start, finish=stamp+stop, status="finished")
+        cycle = dict(stamp=stamp, flags=0, driver_observation=observed(100_000, 110_000),
+                     followers=dict(node=observed(125_000, 250_000)))
+        def read(lo, hi, current=cycle):
+            edge = dict(after=576, callback=dict(from_cycle_ns=[lo, hi], prior_frames=144))
+            return compact.return_wake(current, "node", edge)
+        for lo, hi, delay, follower in (
+                (0, 99_999, "early", "before"), (99_999, 100_000, "uncertain", "before"),
+                (100_000, 130_000, "below", "uncertain"), (125_000, 250_000, "below", "inside"),
+                (250_001, 3_099_999, "below", "after"), (250_001, 3_100_000, "uncertain", "after"),
+                (3_100_000, 3_100_001, "reached", "after")):
+            self.assertEqual(read(lo, hi), (delay, follower))
+        self.assertEqual(read(1, 2, None), ("unmatched", None))
+        self.assertEqual(read(1, 2, dict(cycle, flags=2)), ("recovery", None))
+        self.assertEqual(read(1, 2, dict(cycle, flags=None)), ("unknown_flags", None))
+        self.assertEqual(compact.return_wake(cycle, "node", {}), ("no_callback", None))
+        cycle["driver_observation"]["status"] = "triggered"
+        cycle["followers"]["node"]["finish"] = stamp
+        self.assertEqual(read(150_000, 200_000), ("no_wake", "unavailable"))
+        with self.assertRaises(ValueError):
+            read(10, 9)
+        with self.assertRaises(ValueError):
+            read(1, 2, dict(cycle, stamp=stamp+30_000))
+
+    def test_return_wakes_do_not_merge_equal_counter_and_wait_states(self):
+        a = dict(before=144, after=432, wait_class="S", xrun_change="rise",
+                 return_wake=compact.ReturnWake("below", "inside"))
+        b = dict(a, return_wake=compact.ReturnWake("no_callback", None))
+        tracks = dict(system=dict(gaps=[a, b]), microphone=dict(gaps=[a]))
+        parts = [dict(frames=4, system=dict(gaps=[i]), microphone=dict(gaps=[0])) for i in (0, 1)]
+        x, y = compact.shared_losses(tracks, parts)
+        self.assertEqual(x["system"]["return_wake"]["driver_to_callback"], "below")
+        self.assertEqual(y["system"]["return_wake"]["driver_to_callback"], "no_callback")
+        self.assertEqual(y["microphone"]["return_wake"]["follower"], "inside")
+
     def test_return_transfer_checks_detailed_callback_and_compact_wait(self):
         prior = dict(dequeue_ns=100, delivery_ns=151, wait_ns=0, callback_to_dequeue_ns=37)
         edge = dict(intervals_ns=(100, 151), wait_ns=0, callback=dict(to_dequeue_ns=37))
