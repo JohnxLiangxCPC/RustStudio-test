@@ -202,7 +202,14 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
         if events and (event := events.get(edge["packet_index"]+1)) is not None:
             if event["gap"] != i or edge["packet_index"]+1 >= packets:
                 raise ValueError("repeat follows a different delivery")
-            pairs.append(dict(gap=i, wait=wait, scope=row["scope"], during=row.get("xruns"),
+            # The three delivery clocks are available even outside the
+            # profiler sample. Equal ticks don't imply a unique graph cycle.
+            clock = dict(packet=edge["packet_index"]+1,
+                         return_step=edge["after"]-edge["before"],
+                         rejected_step=event["cycle"]-edge["after"],
+                         observations=[len(by_frame.get(t, ())) for t in
+                                       (edge["before"], edge["after"], event["cycle"])])
+            pairs.append(dict(gap=i, deliveries=clock, wait=wait, scope=row["scope"], during=row.get("xruns"),
                               following=row.get("next_xruns"), intact=event["intact"],
                               rejection_tick=rejection_tick(match, by_frame.get(event["cycle"])),
                               dispatch=event["dispatch"], channels=event["channels"],

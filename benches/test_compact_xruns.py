@@ -65,11 +65,15 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(joined({}), [])
         self.assertIsNone(joined(None))
         event = dict(gap=1, cycle=288, intact=True, prior=2, repeated=0, dispatch=None, channels={}, alignment={})
-        self.assertEqual(joined({12: event}), [dict(gap=1, wait="below", scope="matched", during=1,
+        clock = dict(packet=12, return_step=144, rejected_step=0, observations=[1, 1, 1])
+        self.assertEqual(joined({12: event}), [dict(gap=1, deliveries=clock, wait="below", scope="matched", during=1,
                                                   following=2, intact=True, rejection_tick="same", dispatch=None, channels={},
                                                   alignment={}, prior_missing=2, repeated_missing=0)])
         for cycle, expected in [(432, "next"), (144, "earlier"), (700, "unknown")]:
-            self.assertEqual(joined({12: dict(event, cycle=cycle)})[0]["rejection_tick"], expected)
+            pair, = joined({12: dict(event, cycle=cycle)})
+            self.assertEqual(pair["rejection_tick"], expected)
+            self.assertEqual(pair["deliveries"]["rejected_step"], cycle-288)
+            self.assertEqual(pair["deliveries"]["observations"], [1, 1, int(cycle != 700)])
         for packet in (11, 13):
             with self.assertRaises(ValueError):
                 joined({packet: event})
@@ -538,6 +542,10 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
                                                  dict(packet=4, gap=0, role="rejected"),
                                                  dict(packet=4, gap=1, role="prior")])
         self.assertEqual(rejected["deliveries"], [dict(packet=6, gap=1, role="rejected")])
+        self.assertEqual(data["repeat_windows"][0]["deliveries"],
+                         dict(packet=4, return_step=144, rejected_step=0, observations=[2, 4, 4]))
+        self.assertEqual(data["repeat_windows"][1]["deliveries"],
+                         dict(packet=6, return_step=288, rejected_step=-144, observations=[4, 1, 2]))
         self.assertIsNone(data["repeat_windows"][0]["during"])
         self.assertEqual(data["repeat_windows"][0]["rejection_tick"], "unknown")
         self.assertNotIn("6000000", str(data))
