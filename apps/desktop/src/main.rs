@@ -540,9 +540,10 @@ impl Desktop {
 
     fn interruption_hint(&self, index: usize) -> Option<(&'static str, Color32)> {
         let signal = self.recorder.control()?;
+        let preview = signal.waiting();
         if self.gains()[index] == 0
             || signal.stop_requested()
-            || (!signal.waiting() && self.recorder.frames == 0)
+            || (!preview && self.recorder.frames == 0)
         {
             return None;
         }
@@ -554,6 +555,7 @@ impl Desktop {
             index,
             signal.current_audio_gaps()[index],
             waiting_for_playback,
+            preview,
         )
         .or_else(|| dropout_hint(index, signal.recent_audio_loss()[index]).map(|s| (s, CORAL)))
     }
@@ -1053,10 +1055,16 @@ fn input_notice(
     index: usize,
     missing: u64,
     waiting_for_playback: bool,
+    preview: bool,
 ) -> Option<(&'static str, Color32)> {
     let warning = interrupted_input(index, missing)?;
     if index == 0 && waiting_for_playback {
-        Some(("Waiting for playback. You can still record.", MUTED))
+        let text = if preview {
+            "Waiting for playback. You can start recording or play sound on the default Windows output to check system audio."
+        } else {
+            "Recording continues without system audio. If sound is playing, check the default Windows output."
+        };
+        Some((text, MUTED))
     } else {
         Some((warning, CORAL))
     }
@@ -1064,13 +1072,18 @@ fn input_notice(
 
 #[test]
 fn waiting_for_playback_only_softens_the_first_system_gap() {
-    assert_eq!(input_notice(0, 2399, true), None);
-    let (text, color) = input_notice(0, 2400, true).unwrap();
-    assert!(text.contains("Waiting for playback"));
-    assert_eq!(color, MUTED);
-    assert_eq!(input_notice(0, 2400, false).unwrap().1, CORAL);
-    assert_eq!(input_notice(1, 2400, true).unwrap().1, CORAL);
-    assert_eq!(input_notice(0, 0, false), None);
+    for preview in [true, false] {
+        assert_eq!(input_notice(0, 2399, true, preview), None);
+        let (text, color) = input_notice(0, 2400, true, preview).unwrap();
+        assert_eq!(text.contains("Waiting for playback"), preview);
+        assert_eq!(text.contains("start recording"), preview);
+        assert_eq!(text.contains("Recording continues"), !preview);
+        assert!(text.contains("default Windows output"));
+        assert_eq!(color, MUTED);
+        assert_eq!(input_notice(0, 2400, false, preview).unwrap().1, CORAL);
+        assert_eq!(input_notice(1, 2400, true, preview).unwrap().1, CORAL);
+        assert_eq!(input_notice(0, 0, false, preview), None);
+    }
 }
 
 fn interrupted_input(index: usize, missing: u64) -> Option<&'static str> {
