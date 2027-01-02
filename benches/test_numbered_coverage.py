@@ -38,6 +38,15 @@ class LabelRuns(TestCase):
         with self.assertRaises(ValueError):
             parse_runs(text.replace("0 packets omitted", "1 packets omitted"), data)
 
+    def test_skip_uses_all_accepted_positions_and_bounds_unknowns(self):
+        data = dict(packets=5, verified=4, runs=[[0, 0, 1], [1, 512, 1], [2, 192, 2]], events=[])
+        for rejected, expected in [(set(), [0, 128]), ({3}, [128, 256]), ({4}, [128, 128])]:
+            row = coverage(data, rejected, bound_skips=True)["boundaries"]["brackets"][0]
+            self.assertEqual(row["absent_from_accepted"], expected)
+        for rejected in [{0}, {1}]:
+            row = coverage(data, rejected, bound_skips=True)["boundaries"]["brackets"][0]
+            self.assertNotIn("absent_from_accepted", row)
+
     def test_rejected_union_and_unknowns(self):
         data = dict(packets=6, verified=4, runs=[[0, 0, 2], [2, 192, 1], [4, 512, 1]], events=[])
         result = coverage(data, {1, 2, 3})

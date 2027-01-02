@@ -159,7 +159,7 @@ def attach(text, sizes, track):
         raise ValueError("missing numbered coverage or channel history")
     if list(events) != [event["packet"] for event in data["events"]]:
         raise ValueError("repeat order disagrees with numbered playback")
-    history = coverage(data, track["rejected"])
+    history = coverage(data, track["rejected"], bound_skips=True)
     by_order = Counter()
     pending = {}
     for sample, repeat in zip(data["events"], history["repeats"], strict=True):
@@ -177,9 +177,23 @@ def attach(text, sizes, track):
     details = {}
     zeros = zero_returns(text, track, data["packets"], bad, history["boundaries"], details=details)
     track["zero_returns"] = details
+    skips = {(row["before"], row["after"]): row for row in history["boundaries"]["brackets"]
+             if "absent_from_accepted" in row}
     for edge in track.get("gaps", []):
         p = edge["packet_index"]
         edge["source_step"] = steps[p]
+        zero = details.get(p, {})
+        count = zero.get("count", 0)
+        # Only bridge the exact sequence of accepted zero packets up to
+        # the next verified return, never a second gap or a rejection.
+        bracket = skips.get((p-1, p+count)) if not count or zero["following"] == "verified" else None
+        skipped = lower = upper = None
+        if bracket:
+            skipped = bracket["source_skip"]
+            lower, upper = bracket["absent_from_accepted"]
+        elif steps[p] == "continuous" or zero.get("source") == "continuous":
+            skipped = lower = upper = 0
+        edge["source_coverage"] = (steps[p], zero.get("source"), count, skipped, lower, upper)
         if steps[p] == "unknown":
             edge["source_channels"] = (bad.get(p-1, "verified"), bad.get(p, "verified"))
     for packet, result in pending.items():

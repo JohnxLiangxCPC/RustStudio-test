@@ -282,7 +282,11 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
     if any(b < a for a, b in zip(counts, counts[1:])):
         raise ValueError("capture counter reset")
     for edge in edges:
-        edge["xrun_change"] = counter_change(counts, endpoint_span(history, by_frame, edge))
+        span = endpoint_span(history, by_frame, edge)
+        edge["xrun_change"] = counter_change(counts, span)
+        unique = span and span[0] == span[1] and span[2] == span[3]
+        edge["driver_progress"] = (irregular_progress(history, by_frame, edge)
+                                   if unique and "source_coverage" in edge else None)
     start = next((i for i, c in enumerate(history) if c == worker[0]), None)
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
@@ -372,10 +376,22 @@ def shared_losses(tracks, ranges):
             continue
         (sw, sx, s), (mw, mx, m) = (classify(part, name) for name in INPUTS)
         same = None if s is None or m is None else s == m
-        groups[sw, sx, mw, mx, same] += part["frames"]
-    return [dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
-                 same_ticks=same, frames=frames)
-            for (sw, sx, mw, mx, same), frames in groups.items()]
+        source = None
+        if s is not None:
+            edge = tracks["system"]["gaps"][part["system"]["gaps"][0]]
+            if "source_coverage" in edge:
+                source = edge["source_coverage"], edge["driver_progress"]
+        groups[sw, sx, mw, mx, same, source] += part["frames"]
+    rows = []
+    for (sw, sx, mw, mx, same, source), frames in groups.items():
+        row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
+                   same_ticks=same, frames=frames)
+        if source is not None:
+            (step, spacing, zeros, skip, low, high), progress = source
+            row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
+                                 absent=None if skip is None else [low, high], driver_progress=progress)
+        rows.append(row)
+    return rows
 
 
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):

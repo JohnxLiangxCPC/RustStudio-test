@@ -308,6 +308,22 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
                                     microphone=dict(wait="multiple", xruns="unknown")))
         self.assertEqual(compact.shared_losses(tracks, ranges[-1:]), [])
 
+    def test_shared_numbered_skip_preserves_distinct_clocks_and_bounds(self):
+        history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=0))
+                   for i, t in enumerate([0, 1, 3, 4, 4, 6, 7])]
+        a = dict(before=144, after=432, frames=144, wait_class="S",
+                 source_coverage=("equal_gap", None, 0, 144, 16, 144))
+        b = dict(a, before=576, after=864)
+        edges = [a, b]
+        compact.loss_phases("system", "node", history, history, edges, [])
+        tracks = dict(system=dict(gaps=edges), microphone=dict(gaps=edges))
+        ranges = [dict(frames=144, system=dict(gaps=s), microphone=dict(gaps=s)) for s in [[0], [1], [0, 1]]]
+        first, second, last = compact.shared_losses(tracks, ranges)
+        self.assertEqual(first["source"], dict(step="equal_gap", zero_spacing=None, zero_packets=0,
+                                               skipped=144, absent=[16, 144], driver_progress="equal_gap"))
+        self.assertIsNone(second["source"]["driver_progress"])
+        self.assertNotIn("source", last)
+
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
                    for i, (t, c) in enumerate(zip([0, 1, 1, 2, 3, 4, 5], [0, 0, 1, 1, 1, 2, 2]))]

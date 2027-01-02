@@ -109,6 +109,7 @@ system gap native: 0 packet 1 driver 384, available 0 to 0, discontinuity false 
             report = source.attach(text.replace("128 frames at 128", f"{width} frames at {offset}"), sizes, track)
             row, = report["zero_returns"]
             self.assertEqual((row["position"], row["covered"], row["source"]), (position, overlap, "gap_plus_zeros"))
+            self.assertEqual(track["gaps"][0]["source_coverage"], ("unknown", "gap_plus_zeros", 1, 384, 384, 384))
             self.assertEqual(track["gaps"][0]["source_step"], "unknown")
         for label, expected in [(0, "overlap"), (128, "continuous"), (256, "zeros"), (384, "gap"), (640, "other")]:
             row, = source.attach(text.replace("2 512", f"2 {label}"), sizes, track)["zero_returns"]
@@ -116,6 +117,7 @@ system gap native: 0 packet 1 driver 384, available 0 to 0, discontinuity false 
         track["rejected"].add(0)
         row, = source.attach(text, sizes, track)["zero_returns"]
         self.assertEqual(row["source"], "unknown")
+        self.assertEqual(track["gaps"][0]["source_coverage"], ("rejected", "unknown", 1, None, None, None))
         self.assertEqual(source.zero_spacing(dict(source_skip=128, rejected=[]), 128, 128), "same_width")
 
     def test_no_native_flags_in_the_tail_means_unavailable(self):

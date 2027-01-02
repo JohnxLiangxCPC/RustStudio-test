@@ -61,7 +61,7 @@ def breaks(labels, total, rejected):
     return dict(leading_unknown=first, trailing_unknown=total-last-1, brackets=brackets)
 
 
-def coverage(data, rejected):
+def coverage(data, rejected, *, bound_skips=False):
     """Use only after matching all rejected indices to the independent clock trace."""
     labels = expand(data)
     if len(rejected) > 64 or any(type(i) is not int or not 0 <= i < data["packets"] for i in rejected):
@@ -124,9 +124,18 @@ def coverage(data, rejected):
         interior = dict(span=end-first, absent_from_accepted=bounds(holes),
                         absent_from_all=[max(0, holes-inside-sum(possible.values())),
                                          holes-inside])
+    boundaries = breaks(labels, data["packets"], rejected)
+    if bound_skips:
+        for row in boundaries["brackets"]:
+            if row["source_skip"] <= 0 or row["rejected"]:
+                continue
+            start = labels[row["before"]]+PACKET
+            stop = labels[row["after"]]
+            # An earlier or later accepted packet may cover some of this skip.
+            row["absent_from_accepted"] = bounds(accepted.count(0, start, stop))
     verified_accepted = len(labels)-(len(rejected)-unseen_rejected)
     return dict(**evidence, unknown_packets=dict(accepted=unseen_accepted, rejected=unseen_rejected),
-                boundaries=breaks(labels, data["packets"], rejected),
+                boundaries=boundaries,
                 interior=interior, duplicate_accepted=verified_accepted*PACKET-distinct,
                 distinct_accepted=distinct, distinct_rejected=len(refused),
                 rejected_absent_from_accepted=bounds(absent), repeats=events)
