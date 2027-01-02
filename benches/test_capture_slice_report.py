@@ -62,6 +62,37 @@ class SliceSummary(TestCase):
                                              cpu_ns=570_000_000, wait_ns=0, slices=300))
         return self.rows
 
+    def test_compact_positions_keep_shared_ambiguous_and_boundary_frames(self):
+        from copy import deepcopy
+        from capture_slice_report import compact_positions
+
+        def track(n):
+            positions = dict(worker=dict(missing=n, shared=30), boundary=dict(missing=1, shared=1))
+            return dict(observed=dict(mix_positions=positions))
+
+        def group(size, left, right):
+            return dict(frames=size, system=dict(xruns=left), microphone=dict(xruns=right),
+                        mix_positions=dict(worker=size))
+
+        groups = [group(5, "flat", "flat"), group(10, "unknown", "rise"), group(16, "possible", "flat")]
+        groups[-1]["mix_positions"] = dict(worker=15, boundary=1)
+        take = dict(capture=dict(system=32, microphone=33, both=31, missing=34), compact_shared=groups,
+                    compact_xruns=dict(system=track(31), microphone=track(32)))
+        result = compact_positions(take)
+        self.assertEqual(result["missing_worker"], 33)
+        self.assertEqual(result["shared_boundary"], 1)
+        self.assertEqual([result["shared_worker_gap_"+k] for k in ("flat", "rise", "uncertain")], [5, 10, 15])
+        for bad in ({"worker": 14, "boundary": 2}, {"worker": 16, "boundary": -1},
+                    {"unanchored": 15, "boundary": 1}, {"other": 15, "boundary": 1},
+                    {"worker": True, "boundary": 15}, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                copy = deepcopy(take)
+                copy["compact_shared"][-1]["mix_positions"] = bad
+                compact_positions(copy)
+        del groups[-1]["mix_positions"]
+        with self.assertRaises(ValueError):
+            compact_positions(take)
+
     def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
         from copy import deepcopy
 
@@ -93,6 +124,18 @@ class SliceSummary(TestCase):
         self.assertEqual(result["native"]["microphone_stream_unknown"], 1)
         self.assertEqual(result["native"]["microphone_stream_advanced"], 1)
         self.assertEqual(result["native"]["cpu_ms_per_second"], [9.999, 10])
+        self.assertNotIn("missing_worker", result["native"])
+        modern = deepcopy(rows)
+        for row in modern:
+            for view in row["compact_xruns"].values():
+                view["observed"]["mix_positions"] = {}
+        for view in modern[0]["compact_xruns"].values():
+            view["observed"]["mix_positions"]["unanchored"] = dict(missing=128, shared=128)
+        modern[0]["compact_shared"][0].update(mix_positions=dict(unanchored=128),
+                                              system=dict(xruns="unknown"), microphone=dict(xruns="unknown"))
+        self.assertEqual(compare(modern, compact=True)["inherited"]["missing_unanchored"], 128)
+        with self.assertRaisesRegex(ValueError, "mixed versions"):
+            compare(modern[:3]+rows[3:], compact=True)
         for path, value in (("stage", "complete"), ("profiler", False), ("compact_source verified", 0),
                             ("compact_xruns system xruns", 2), ("compact_gaps microphone repeats pairs", 0),
                             ("compact_xruns system windows below neither missing", 129),

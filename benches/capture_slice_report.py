@@ -32,6 +32,60 @@ def counter_bounds(schedule):
     return {k: schedule[k] for k in ("inner_ns", "outer_ns", "wait_ns", "cpu_ns", "slices")}
 
 
+def compact_positions(take):
+    """Count each mix frame once, even when the two gap clocks cannot be paired."""
+    names = ("system", "microphone")
+    phases = ("before", "worker", "after", "boundary", "unanchored")
+    tracks = [take["compact_xruns"][name]["observed"] for name in names]
+    groups = take["compact_shared"]
+    if not any("mix_positions" in item for item in tracks+groups):
+        return {}  # A complete older report has no positional evidence.
+    if not all(isinstance(item.get("mix_positions"), dict) for item in tracks+groups):
+        raise ValueError("incomplete mix position evidence")
+    common = Counter()
+    endpoints = dict.fromkeys(("flat", "rise", "uncertain"), 0)
+    for row in groups:
+        split = row["mix_positions"]
+        check_counts(split)
+        if (split.keys()-set(phases) or not split or min(split.values()) <= 0
+                or sum(split.values()) != row["frames"]):
+            raise ValueError("invalid shared mix positions")
+        common.update(split)
+        changes = [row[name]["xruns"] for name in names]
+        if set(changes)-{"flat", "rise", "possible", "unknown"}:
+            raise ValueError("invalid gap counter change")
+        # These observations cover the raw gap endpoints. They need not
+        # be wholly inside the sample where a missing mix frame falls.
+        category = "rise" if "rise" in changes else "flat" if changes == ["flat"]*2 else "uncertain"
+        endpoints[category] += split.get("worker", 0)
+
+    totals = Counter()
+    for name, track in zip(names, tracks, strict=True):
+        split = track["mix_positions"]
+        if split.keys()-set(phases):
+            raise ValueError("unknown mix position phase")
+        loss = 0
+        for phase in phases:
+            entry = split.get(phase, dict(missing=0, shared=0))
+            check_counts(entry)
+            if (set(entry) != {"missing", "shared"} or entry["shared"] != common[phase]
+                    or entry["missing"] < entry["shared"] or phase in split and not entry["missing"]):
+                raise ValueError("mix position disagrees with shared frames")
+            loss += entry["missing"]
+            totals[phase] += entry["missing"]
+        if loss != take["capture"][name]:
+            raise ValueError("mix positions do not cover input")
+    result = {"shared_worker_gap_"+k: n for k, n in endpoints.items()}
+    for phase in phases:
+        result["missing_"+phase] = totals[phase]-common[phase]
+        result["shared_"+phase] = common[phase]
+    if (sum(common.values()) != take["capture"]["both"]
+            or sum(totals.values())-sum(common.values()) != take["capture"]["missing"]
+            or result["missing_unanchored"] not in (0, take["capture"]["missing"])):
+        raise ValueError("inconsistent mix position coverage")
+    return result
+
+
 def compact_schedule(take):
     """Use only the worker interval for xruns and both counter reads for rates."""
     if (take.get("profiler") is not True or take.get("gap_trace") is not True
@@ -41,6 +95,7 @@ def compact_schedule(take):
             or {"packets", "cycles", "worker", "paired_workers"}.intersection(take)):
         raise ValueError("need uninterrupted numbered compact captures with stable startup slices")
     result = counter_bounds(take["capture_schedule"])
+    result.update(compact_positions(take))
     if sum(g["frames"] for g in take["compact_shared"]) != take["capture"]["both"]:
         raise ValueError("inconsistent shared loss")
     for name in ("system", "microphone"):
@@ -339,6 +394,8 @@ def compare(takes, *, ordinary=False, packet_clocks=False, compact=False):
         raise ValueError("expected four captures")
     modes, settings, rows = zip(*(measure(t, ordinary=ordinary, packet_clocks=packet_clocks, compact=compact)
                                   for t in takes))
+    if compact and len({"missing_worker" in row for row in rows}) != 1:
+        raise ValueError("mixed versions of position evidence")
     if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("expected a balanced four-take order")
     if len(set(settings)) != 1:
