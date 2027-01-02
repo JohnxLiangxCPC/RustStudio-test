@@ -252,6 +252,27 @@ system repeat snapshot: packet 41 for 128 frames, gap 0 open, 0 occupied, 128 pa
         self.assertEqual(row["gap"]["passed"], 128)
         self.assertFalse(row["intact"])
         self.assertNotIn("located", saved)
+        self.assertNotIn("channels", saved)
+        split = "system repeat channels: packet 41, 10 left only, 20 right only, 80 both differ\n"
+        attach_packets(track, report+split, "system", 360002, 1, False)
+        checked = review(json.loads(json.dumps(base)), "synthetic")
+        categories = checked["baseline"]["tracks"]["system"]["repeated_returns"]["channels"]
+        self.assertEqual(categories, [dict(packet=41, left_only=10, right_only=20, both=80)])
+        for changes in (dict(packet=42), dict(left_only=11, right_only=19), dict(both=79),
+                        dict(left_only=True), dict(stamp=1), dict(right_only=-1)):
+            bad = deepcopy(base)
+            bad["system"]["repeated_returns"]["channels"][0].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                review(bad, "synthetic")
+        for key in ("rejected_positions", "snapshots"):
+            bad = deepcopy(base)
+            container = bad["system"] if key == "rejected_positions" else bad["system"]["repeated_returns"]
+            del container[key]
+            with self.assertRaises(ValueError):
+                review(bad, "synthetic")
+        for invalid in (original+split, report+split*2, report+split.replace("41", "42")):
+            with self.assertRaises(ValueError):
+                attach_packets(deepcopy(track), invalid, "system", 360002, 1, False)
         for changes in (dict(packet=1), dict(packet=360002), dict(intact=0), dict(stamp=0),
                         dict(gap=dict(row["gap"], expired=False)),
                         dict(returned=dict(row["returned"], expired=1, holes=4))):

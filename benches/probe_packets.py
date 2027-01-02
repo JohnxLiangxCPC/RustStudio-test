@@ -52,13 +52,58 @@ def rejected_samples(track):
     return dict(comparable=comparable, different=different, unavailable=frames-comparable)
 
 
+def parse_channels(lines, name):
+    """Each line belongs to one retained repeat, never to the omitted suffix."""
+    if len(lines) > 64:
+        raise ValueError("too many repeat channel comparisons")
+    pattern = (rf"{name} repeat channels: packet (\d{{1,20}}), (\d{{1,20}}) left only, "
+               r"(\d{1,20}) right only, (\d{1,20}) both differ")
+    result = []
+    for line in lines:
+        match = re.fullmatch(pattern, line)
+        if not match:
+            raise ValueError("invalid repeat channel comparison")
+        packet, left, right, both = map(int, match.groups())
+        result.append(dict(packet=packet, left_only=left, right_only=right, both=both))
+    return result
+
+
+def checked_channels(rows, snapshots, positions):
+    """Check both the per-packet splits and the budget for the entire input."""
+    if not isinstance(rows, list) or len(rows) != len(snapshots):
+        raise ValueError("incomplete repeat channel comparisons")
+    remaining = positions.copy()
+    channels = {}
+    for event, row in zip(snapshots, rows, strict=True):
+        if (not isinstance(row, dict) or set(row) != {"packet", "left_only", "right_only", "both"}
+                or any(type(n) is not int or n < 0 for n in row.values())):
+            raise ValueError("invalid saved repeat channel comparison")
+        packet, left, right, both = row["packet"], row["left_only"], row["right_only"], row["both"]
+        returned = event["returned"]
+        if packet != event["packet"] or left+right+both != returned["different"]:
+            raise ValueError("repeat channels disagree with snapshot")
+        values = dict(equal=returned["equal"], left_differs=left, right_differs=right, both_differ=both,
+                      consumed=returned["passed"], expired=returned["expired"], holes=returned["holes"],
+                      beyond=returned["pending"])
+        for key, value in values.items():
+            remaining[key] -= value
+            if remaining[key] < 0:
+                raise ValueError("repeat channels exceed route comparisons")
+        unavailable = event["frames"]-returned["equal"]-returned["different"]
+        channels[packet] = dict(equal=returned["equal"], left_only=left, right_only=right,
+                                both=both, unavailable=unavailable)
+    return channels
+
+
 def checked_repeats(track):
     """A repeat consumes two accepted deliveries and one refusal, all of equal length."""
     from clock_rejections import check_windows
 
     repeat = track["repeated_returns"]
-    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows", "snapshots"}:
+    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows", "snapshots", "channels"}:
         raise ValueError("invalid repeat fields")
+    if "channels" in repeat and ("snapshots" not in repeat or "rejected_positions" not in track):
+        raise ValueError("repeat channels require snapshots and input comparisons")
     sizes, counts = track["packet_sizes"], track["packet_counts"]
     n = repeat.get("reported")
     gaps = track.get("timestamp_gaps")
@@ -96,7 +141,9 @@ def checked_repeats(track):
     if "snapshots" in repeat:
         from clock_rejections import check_snapshots
         check_snapshots(repeat["snapshots"], limits, repeat)
-        if "rejected_positions" in track:
+        if "channels" in repeat:
+            checked_channels(repeat["channels"], repeat["snapshots"]["rows"], track["rejected_positions"])
+        elif "rejected_positions" in track:
             for key, total in (("passed", "consumed"), ("expired", "expired"),
                                ("holes", "holes"), ("pending", "beyond")):
                 seen = sum(r["returned"][key] for r in repeat["snapshots"]["rows"])
@@ -200,6 +247,9 @@ def attach_packets(row, text, name, packets, rejected, host):
     if " returning packets:" in text and not queues:
         raise ValueError("returning packets require gap snapshots")
     snapshots = [line for line in text.splitlines() if line.startswith(f"{name} repeat snapshot")]
+    channels = [line for line in text.splitlines() if line.startswith(f"{name} repeat channels:")]
+    if channels and not snapshots:
+        raise ValueError("repeat channels without snapshots")
     if " packet sizes:" not in text:
         if traced or queues or snapshots or " rejected positions:" in text or " rejected repeat" in text:
             raise ValueError("packet details require packet sizes")
@@ -230,6 +280,8 @@ def attach_packets(row, text, name, packets, rejected, host):
             if repeat is None:
                 raise ValueError("repeat snapshot without summary")
             repeat["snapshots"] = parse_snapshots(snapshots, name)
+            if channels:
+                repeat["channels"] = parse_channels(channels, name)
         if repeat is not None:
             row["repeated_returns"] = repeat
             checked_repeats(row)

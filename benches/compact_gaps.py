@@ -81,33 +81,12 @@ def partition(ranges, name, rows, prefix):
 
 
 def channel_comparisons(text, name, sizes, snapshots):
-    """Verify each stereo split against its snapshot and all rejections on this route."""
-    from probe_packets import rejected_positions
+    """Current compact recordings require one channel row per retained repeat."""
+    from probe_packets import checked_channels, parse_channels, rejected_positions
 
-    remaining = rejected_positions(text, name, sizes["rejected_frames"])
+    totals = rejected_positions(text, name, sizes["rejected_frames"])
     lines = [s for s in text.splitlines() if s.startswith(name+" repeat channels:")]
-    pattern = (rf"{name} repeat channels: packet (\d{{1,20}}), (\d{{1,20}}) left only, "
-               r"(\d{1,20}) right only, (\d{1,20}) both differ")
-    channels = {}
-    for event, line in zip(snapshots, lines, strict=True):
-        match = re.fullmatch(pattern, line)
-        if not match:
-            raise ValueError("invalid repeat channel comparison")
-        packet, left, right, both = map(int, match.groups())
-        returned = event["returned"]
-        if packet != event["packet"] or left+right+both != returned["different"]:
-            raise ValueError("repeat channels disagree with snapshot")
-        values = dict(equal=returned["equal"], left_differs=left, right_differs=right, both_differ=both,
-                      consumed=returned["passed"], expired=returned["expired"], holes=returned["holes"],
-                      beyond=returned["pending"])
-        for key, value in values.items():
-            remaining[key] -= value
-            if remaining[key] < 0:
-                raise ValueError("repeat channels exceed route comparisons")
-        unavailable = event["frames"]-returned["equal"]-returned["different"]
-        channels[packet] = dict(equal=returned["equal"], left_only=left, right_only=right,
-                                both=both, unavailable=unavailable)
-    return channels
+    return checked_channels(parse_channels(lines, name), snapshots, totals)
 
 
 def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
