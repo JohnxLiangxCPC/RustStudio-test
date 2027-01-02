@@ -27,7 +27,8 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             self.assertEqual(edges[0]["wait_class"], "S")
             self.assertNotIn("callback", edges[1])
             return edges[0].get("callback")
-        self.assertEqual(read(text), dict(from_cycle_ns=[2689582, 2710420], after_first_ns=1000000,
+        self.assertEqual(read(text), dict(from_cycle_ns=[2689582, 2710420], from_reference_ns=[2700000, 2700002],
+                                          after_first_ns=1000000,
                                           to_dequeue_ns=100, prior_frames=128, period="reached"))
         self.assertEqual(read(text.replace("1000000 ns", "0 ns"))["period"], "below")
         self.assertEqual(read(text.replace("1000000 ns", "966667 ns"))["period"], "uncertain")
@@ -65,6 +66,30 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaises(ValueError):
             read(1, 2, dict(cycle, stamp=stamp+30_000))
 
+    def test_restore_the_clock_anchor_before_comparing_unrounded_profiler_wakes(self):
+        from pipewire_cycles import cycle_reference_ns
+        from random import Random
+        random = Random(71)
+        for _ in range(200):
+            # Emulate the integer frame reference subtracted by the Rust probe.
+            stamp = random.randrange(100_000_000, 9_000_000_000)
+            tick = compact.ticks(stamp)
+            reference = (tick*10**9+24000)//48000
+            self.assertEqual(reference, cycle_reference_ns(tick))
+            def phase(a, b):
+                return dict(signal=stamp+a-1, awake=stamp+a, finish=stamp+b, status="finished")
+            cycle = dict(stamp=stamp, flags=0, driver_observation=phase(10, 20),
+                         followers=dict(node=phase(100, 300)))
+            def read(a, b):
+                poll = dict(input_after_first_ns=50, input_to_dequeue_ns=17,
+                            callback_cycle_ns=[stamp-reference+a-50, stamp-reference+b-50])
+                sample = compact.callback_window(poll, 128)
+                return compact.return_wake(cycle, "node", dict(after=tick, callback=sample))
+            self.assertEqual(read(101, 299), ("below", "inside"))
+            self.assertEqual(read(99, 101), ("below", "uncertain"))
+            self.assertEqual(read(301, 350), ("below", "after"))
+            self.assertEqual(read(9, 11), ("uncertain", "before"))
+
     def test_return_wakes_do_not_merge_equal_counter_and_wait_states(self):
         a = dict(before=144, after=432, wait_class="S", xrun_change="rise",
                  return_wake=compact.ReturnWake("below", "inside"))
@@ -91,6 +116,8 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
                              current=dict(dequeue_ns=elapsed or 0, callback_to_dequeue_ns=20, same_dispatch=same))
             row = dict(deliveries=dict(rejected_step=step), transfers=transfers)
             return compact.rejected_wake(history, times, "node", edge, row)
+        self.assertEqual(read(0, 15), ("below", "inside"))
+        callback.update(from_reference_ns=[40, 50], from_cycle_ns=[-10378, 10468])
         self.assertEqual(read(0, 15), ("below", "inside"))
         self.assertEqual(read(0, 3_000_015), ("reached", "after"))
         self.assertEqual(read(144, 3_000_015), ("below", "inside"))

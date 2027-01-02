@@ -35,7 +35,10 @@ def callback_window(poll, prior):
     lo, hi = first+delay-ROUNDING_NS, last+delay+ROUNDING_NS
     period = prior*10**9
     reached = "reached" if lo*48000 >= period else "below" if hi*48000 < period else "uncertain"
-    return dict(from_cycle_ns=[lo, hi], after_first_ns=delay, to_dequeue_ns=poll["input_to_dequeue_ns"],
+    # This is relative to ClockAnchor.offset's rounded integer reference.
+    # Keep the wider period bounds for comparisons without the profiler clock.
+    return dict(from_cycle_ns=[lo, hi], from_reference_ns=[first+delay, last+delay],
+                after_first_ns=delay, to_dequeue_ns=poll["input_to_dequeue_ns"],
                 prior_frames=prior, period=reached)
 
 

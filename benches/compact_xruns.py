@@ -385,11 +385,12 @@ def return_wake(cycle, node, edge):
     if "from_cycle_ns" not in callback:
         return ReturnWake("no_callback", None)
     prior = callback["prior_frames"]
-    lo, hi = callback["from_cycle_ns"]
+    lo, hi = callback.get("from_reference_ns", callback["from_cycle_ns"])
     if (type(prior) is not int or prior <= 0 or type(lo) is not int or type(hi) is not int
             or lo > hi or ticks(cycle["stamp"]) != edge["after"]):
         raise ValueError("invalid return callback bounds")
-    # Keep the conservative rounding allowance already present in callback_window.
+    # Restore the same integer that ClockAnchor.offset subtracted. This
+    # cancels the tick rounding, leaving the original clock-read uncertainty.
     reference = cycle_reference_ns(edge["after"])
     low, high = reference+lo, reference+hi
     _, _, _, wake, finish = node_observation(cycle, node)
@@ -448,7 +449,7 @@ def rejected_wake(history, by_frame, node, edge, row):
             or elapsed != current["dequeue_ns"]+sample["to_dequeue_ns"]-current["callback_to_dequeue_ns"]):
         raise ValueError("invalid rejection callback interval")
     offset = elapsed + cycle_reference_ns(origin) - cycle_reference_ns(target)
-    bounds = [t+offset for t in sample["from_cycle_ns"]]
+    bounds = [t+offset for t in sample.get("from_reference_ns", sample["from_cycle_ns"])]
     observation = dict(after=target, callback=dict(from_cycle_ns=bounds, prior_frames=sample["prior_frames"]))
     return return_wake(history[j], node, observation)
 

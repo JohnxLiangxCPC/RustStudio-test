@@ -76,7 +76,8 @@ class CompactGaps(unittest.TestCase):
         gaps, summary = read(lines)
         self.assertEqual(summary["tail_callbacks"], dict(measured=1, unavailable=1))
         self.assertIsNone(gaps[65]["callback"])
-        self.assertEqual(gaps[64]["callback"], dict(from_cycle_ns=[-10258, 10608], after_first_ns=180,
+        self.assertEqual(gaps[64]["callback"], dict(from_cycle_ns=[-10258, 10608], from_reference_ns=[160, 190],
+                                                    after_first_ns=180,
                                                     to_dequeue_ns=17, prior_frames=128, period="below"))
         self.assertNotIn("tail_callbacks", read("")[1])
         for bad in (lines+"\n"+lines, lines.split("\n", 1)[1], lines.rsplit("\n", 1)[0],
