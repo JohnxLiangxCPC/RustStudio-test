@@ -276,7 +276,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
-          trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False, numbered_returns=False):
+          trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False, numbered_returns=False,
+          rejoin_check=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if packet_clocks_only:
@@ -323,6 +324,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                      and not (trace_wakeups or trace_encoder or trace_driver_timers
                               or decode_audio_gaps or aac_edits or gst_aac))
     labelled_switch = numbered_returns and player_frames == 256 and temporary_player == 128
+    if rejoin_check is not None:
+        from fixture_rejoin import observe as observe_rejoin
+    if rejoin_check is not None and (rejoin_check not in ("connect", "absent") or server_pause_ms is not None
+                                     or not (labelled_switch and paired_workers and player_first and recorder_lock)):
+        raise ValueError("rejoin comparison needs paired locked 128-frame labelled recording without a pause")
     if numbered_returns and not (cycle_control or labelled_switch):
         raise ValueError("numbered returns require the loaded 128-frame control or a 256/128 player switch")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
@@ -535,7 +541,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             continue
                         if temporary_player is not None:
                             if second == (45 if player_first else 15):
-                                extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
+                                if rejoin_check:
+                                    extra, stamps = observe_rejoin(rejoin_check, epoch, graph, player, start,
+                                                                   run, nodes, client, audio, silence)
+                                else:
+                                    extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
                                 continue
                             if second == (15 if player_first else 45):
                                 leave(extra, proc, nodes, audio)
@@ -593,7 +603,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["stage"] = "release"
             if set(nodes(audio)).intersection(NODES):
                 raise ValueError("capture stream survived recorder exit")
-            if player_first:
+            if player_first and extra is not None:
                 leave(extra, player, nodes, audio)
             release_frames = (player_frames or 512) if player_first else temporary_player
             extra = join(start, run, nodes, link, client, audio, silence, release_frames)
@@ -631,6 +641,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 if origin is not None:
                     report[key]["mix_interval"] = [ticks(t)-origin for t in audio_stop[1:3]]
         report["input_sizes"] = input_sizes(text)
+        if rejoin_check:
+            from fixture_rejoin import anchor, timing
+            report["rejoin"] = timing(rejoin_check, stamps, anchor(text, report["input_sizes"]))
         if labelled_switch:
             report["labelled_switch"] = True
         elif numbered_returns:
@@ -844,6 +857,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                             worker["periods"], baseline=player_frames)
             report["temporary"] = analyze(records, phase_points, middle, report["input_sizes"], text,
                                           baseline=outer, player_first=initial is not None)
+            if report.get("rejoin", {}).get("mode") == "absent":
+                report["temporary"]["worker"][3]["phase"] = "absent"
         if trace_cycles:
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder
@@ -1033,6 +1048,8 @@ if __name__ == "__main__":
                         help="join a second silent playback client from 15 to 45 seconds")
     parser.add_argument("--recorder-nice", type=int, choices=(0, 5),
                         help="verify the recorder OpenH264 priority on every picture")
+    parser.add_argument("--rejoin-check", choices=("connect", "absent"),
+                        help="time second 45 with or without restoring the initial silent player")
     parser.add_argument("--player-first", action="store_true",
                         help="start that client before recording and remove it from 15 to 45 seconds")
     load = parser.add_mutually_exclusive_group()
@@ -1122,7 +1139,8 @@ if __name__ == "__main__":
               server_pause_ms=args.audio_server_pause_ms, player_pause_ms=args.audio_player_pause_ms,
               paired_workers=args.paired_workers,
               paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler,
-              packet_clocks_only=args.packet_clocks_only, numbered_returns=args.numbered_returns)
+              packet_clocks_only=args.packet_clocks_only, numbered_returns=args.numbered_returns,
+              rejoin_check=args.rejoin_check)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
