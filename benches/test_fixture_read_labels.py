@@ -25,6 +25,49 @@ class Reads(unittest.TestCase):
         self.assertEqual(row["in_mix"], dict(distinct=0, occurrences=0))
         self.assertEqual(row["in_accepted"], dict(distinct=0, occurrences=0))
 
+    def test_both_halves_of_one_refused_delivery_are_excluded(self):
+        take = dict(source_blocks=dict(mix=[], runs=[[256, 2, 0], [256, 1, 256],
+                                                     [256, 1, 500], [256, 2, 628]]),
+                    input_sizes=dict(system=dict(packets=3)), capture=dict(system=0),
+                    rejections=dict(system=trace()))
+        take["rejections"]["system"]["rows"][0]["frames"] = 256
+        text = log((256, 0), (2879744, 628))
+        event, = capture(text, take, period=256)["refused"]
+        left, right = event["halves"]
+        self.assertEqual(event["packet"], 1)
+        self.assertEqual([left["start"], right["start"]], [0, 128])
+        self.assertEqual(left["raw"], [0, 256, 628])
+        self.assertEqual(right["raw"], [128, 500, 756])
+        for half in (left, right):
+            self.assertEqual(half["aligned_prior"], 128)
+            self.assertEqual(half["in_mix"]["distinct"], 0)
+            self.assertEqual(half["in_accepted"]["distinct"], 0)
+        with self.assertRaises(ValueError):
+            capture(text, take)
+        take["source_blocks"]["runs"].pop()
+        with self.assertRaises(ValueError):
+            capture(text, take, period=256)
+
+    def test_partial_labels_and_missing_positions_on_a_wide_rejection(self):
+        data = trace(-16, 40)
+        data["rows"][0]["frames"] = 256
+        runs = [(0, 100, "zero"), (100, 140, "missing"), (140, 240, 156)]
+        blocks = [0, 128, "unknown", 128]
+        item, = compare(runs, blocks, data, width=256)
+        left, right = item["halves"]
+        self.assertEqual(left["positions"], dict(outside=16, zero=100, missing=12))
+        self.assertIsNone(left["in_mix"])
+        self.assertEqual(right["aligned"], 100)
+        self.assertEqual(right["in_accepted"]["distinct"], 128)
+        for bad in (blocks[:-1], blocks[:2]):
+            with self.assertRaises(ValueError):
+                compare(runs, bad, data, width=256)
+        with self.assertRaises(ValueError):
+            compare(runs, blocks, data)
+        data["rows"][0]["mix_overlap"] = 12
+        with self.assertRaises(ValueError):
+            compare(runs, blocks, data, width=256)
+
     def test_labels_recur_later_and_in_accepted_packets(self):
         runs = parse(log((128, 0), (64, 192), (128, 128)), 320, [])
         row, = compare(runs, [0, 128, 192], trace())

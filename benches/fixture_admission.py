@@ -3,15 +3,18 @@ from fixture_cadence import PACKET, RATE, TRACKS, verify_rejections
 from numbered_returns import FRAMES
 
 
-def labelled_blocks(take):
+def labelled_blocks(take, *, period=PACKET):
     """Only the system route carries exact stereo source labels."""
     inventory = take["source_blocks"]["runs"]
     count = take["input_sizes"]["system"]["packets"]
+    if type(period) is not int or period not in (PACKET, 2*PACKET):
+        raise ValueError("unsupported playback period")
+    count *= period//PACKET
     if not 0 < len(inventory) <= 256 or not 0 < count <= FRAMES//PACKET:
         raise ValueError("invalid label count")
     result = []
     for width, length, first in inventory:
-        if width != PACKET or type(length) is not int or not 0 < length <= count-len(result):
+        if width != period or type(length) is not int or not 0 < length <= count-len(result):
             raise ValueError("invalid block size")
         if first in ("zero", "unknown"):
             result.extend([first]*length)
@@ -70,11 +73,11 @@ def verify_mix(text, traces, tracks):
     return result
 
 
-def verify_repeat_mix(text, take, tracks):
-    """Rebuild both sides of an equal-width repeat on the fixed 128-frame route."""
+def verify_repeat_mix(text, take, tracks, *, period=PACKET):
+    """Rebuild both sides of an equal-width repeat on a fixed-period route."""
     result = {}
     for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
-        verify_rejections(take, name)
+        verify_rejections(take, name, period=period)
         trace = take["rejections"][name]
         track = tracks[name]
         prefix = label+" repeat coverage"
@@ -90,10 +93,10 @@ def verify_repeat_mix(text, take, tracks):
                 index = link["gap"]
                 gap = track["gaps"][index]
                 pair = trace["gap_packets"][index]
-                if (gap["frames"] != PACKET or not pair["prior"]["accepted"]
+                if (gap["frames"] != period or not pair["prior"]["accepted"]
                         or not pair["returning"]["accepted"]):
                     continue
-                if gap["start"]+PACKET != r["start"]:
+                if gap["start"]+period != r["start"]:
                     raise ValueError("repeat position differs from gap end")
                 prior = distinct([gap], track["mix_returns"])
                 repeat = distinct([r], track["mix_returns"])

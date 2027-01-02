@@ -38,6 +38,28 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(line)
 
+    def test_wide_repeat_coverage_requires_fixed_width_on_both_inputs(self):
+        from fixture_admission import verify_repeat_mix
+        t = refused()
+        for name in ("system", "microphone"):
+            t["input_sizes"][name].update(min_frames=256, max_frames=256, raw=51200)
+        t["input_sizes"]["system"]["rejected_frames"] = 256
+        track = t["cycles"]["system"]
+        track["gaps"][0].update(frames=256, prior_frames=256)
+        track["mix_returns"][0]["end"] = 1260
+        trace = t["rejections"]["system"]
+        trace["rows"][0].update(start=1256, frames=256, reasons=[])
+        trace["repeated_returns"] = dict(reported=1)
+        text = ("System audio repeat coverage at packet 22: preceding gap 256 of 256 frames missing, "
+                "repeated position 4 of 256 frames missing.")
+        data = verify_repeat_mix(text, t, t["cycles"], period=256)
+        self.assertEqual(data["system"][0]["repeat"], dict(positions=256, missing=4))
+        with self.assertRaises(ValueError):
+            verify_repeat_mix(text, t, t["cycles"])
+        t["input_sizes"]["microphone"]["min_frames"] = 128
+        with self.assertRaises(ValueError):
+            verify_repeat_mix(text, t, t["cycles"], period=256)
+
     def test_repeat_coverage_uses_distinct_adjacent_intervals(self):
         from fixture_admission import verify_repeat_mix
         t = refused()

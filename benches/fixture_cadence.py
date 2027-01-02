@@ -96,25 +96,26 @@ def summarize(take):
     return report
 
 
-def verify_rejections(take, name):
+def verify_rejections(take, name, *, period=PACKET):
     """Check the saved decision on each side of a gap against the full rejection list."""
     sizes = take["input_sizes"][name]
     count = sizes["packets"]
     trace = take["rejections"][name]
     steps = take["fixture_steps"][name]
-    if (type(count) is not int or count <= 0 or count != steps["packets"]
-            or sizes["min_frames"] != PACKET or sizes["max_frames"] != PACKET
-            or sizes["raw"] != count*PACKET or trace["omitted"] or trace["omitted_frames"]):
+    if (type(period) is not int or period not in (PACKET, 2*PACKET)
+            or type(count) is not int or count <= 0 or count != steps["packets"]
+            or sizes["min_frames"] != period or sizes["max_frames"] != period
+            or sizes["raw"] != count*period or trace["omitted"] or trace["omitted_frames"]):
         raise ValueError("incomplete fixed packet inventory")
     rejected = {}
     last = -1
     for row in trace["rows"]:
         packet = row["packet"]
-        if type(packet) is not int or not last < packet < count or row["frames"] != PACKET:
+        if type(packet) is not int or not last < packet < count or row["frames"] != period:
             raise ValueError("invalid rejection order or size")
         rejected[packet] = []
         last = packet
-    if len(rejected)*PACKET != sizes["rejected_frames"]:
+    if len(rejected)*period != sizes["rejected_frames"]:
         raise ValueError("inconsistent rejected frame count")
     edges = [e for e in steps["edges"] if "gap" in e]
     previous = 0
@@ -132,7 +133,7 @@ def verify_rejections(take, name):
             late = decision["late_frames"]
             if (decision["accepted"] is not accepted
                     or decision["rejection"] != ("absent" if accepted else "matched")
-                    or (accepted and (type(late) is not int or not 0 <= late <= PACKET))
+                    or (accepted and (type(late) is not int or not 0 <= late <= period))
                     or (not accepted and late is not None)
                     or role == "returning" and (accepted is not edge["accepted"] or late != edge["late_frames"])):
                 raise ValueError("gap admission disagrees with rejection trace")

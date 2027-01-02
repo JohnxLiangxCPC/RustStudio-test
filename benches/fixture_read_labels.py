@@ -63,46 +63,56 @@ def matching(runs, source):
     return dict(distinct=len(found), occurrences=count)
 
 
-def compare(runs, blocks, trace):
-    if trace["omitted"]:
-        raise ValueError("truncated rejection inventory")
+def compare(runs, blocks, trace, *, width=PACKET):
+    """Index by delivery. Within each 256-frame delivery check two independent labels."""
+    if width not in (PACKET, 2*PACKET) or type(width) is not int or trace["omitted"]:
+        raise ValueError("unsupported width or truncated rejection inventory")
+    stride = width//PACKET
     refused = {row["packet"] for row in trace["rows"]}
-    if len(refused) != len(trace["rows"]) or len(refused) > 64:
+    if len(blocks) % stride or len(refused) != len(trace["rows"]) or len(refused) > 64:
         raise ValueError("invalid rejection inventory")
-    accepted = [(0, PACKET, label) for i, label in enumerate(blocks) if i not in refused]
-    results = []
-    for row in trace["rows"]:
-        p, start = row["packet"], row["start"]
-        if not 0 <= p < len(blocks) or row["frames"] != PACKET:
-            raise ValueError("invalid refused block")
-        first = blocks[p]
-        prior = blocks[p-1] if p else None
-        after = blocks[p+1] if p+1 < len(blocks) else None
+    accepted = [(0, PACKET, label) for i, label in enumerate(blocks) if i//stride not in refused]
+
+    def part(index, start):
+        first = blocks[index]
+        prior = blocks[index-stride] if index >= stride else None
+        after = blocks[index+stride] if index+stride < len(blocks) else None
         values = [at(runs, start+i) for i in range(PACKET)]
         counts = Counter("labelled" if type(value) is int else value for value in values)
-        if counts["missing"] != row["mix_overlap"]:
-            raise ValueError("pre-gain rejection coverage changed")
 
         def aligned(label):
             if type(label) is not int:
                 return None
             return sum(value == label+i for i, value in enumerate(values))
 
-        results.append(dict(packet=p, start=start, raw=[prior, first, after], positions=dict(counts),
-                            aligned=aligned(first), aligned_prior=aligned(prior),
-                            around=[at(runs, start+d) for d in (-1, 0, PACKET-1, PACKET)],
-                            in_mix=matching(runs, first), in_accepted=matching(accepted, first)))
+        return dict(start=start, raw=[prior, first, after], positions=dict(counts),
+                    aligned=aligned(first), aligned_prior=aligned(prior),
+                    around=[at(runs, start+d) for d in (-1, 0, PACKET-1, PACKET)],
+                    in_mix=matching(runs, first), in_accepted=matching(accepted, first))
+
+    results = []
+    for row in trace["rows"]:
+        p, start = row["packet"], row["start"]
+        if type(p) is not int or not 0 <= p < len(blocks)//stride or row["frames"] != width:
+            raise ValueError("invalid refused block")
+        parts = [part(p*stride+j, start+j*PACKET) for j in range(stride)]
+        if sum(b["positions"].get("missing", 0) for b in parts) != row["mix_overlap"]:
+            raise ValueError("pre-gain rejection coverage changed")
+        if stride == 1:
+            results.append(dict(packet=p, **parts[0]))
+        else:
+            results.append(dict(packet=p, start=start, halves=parts))
     return results
 
 
-def capture(text, take):
+def capture(text, take, *, period=PACKET):
     runs = parse(text, RATE*60, take["source_blocks"]["mix"])
     counts = Counter()
     for a, b, value in runs:
         counts["labelled" if type(value) is int else value] += b-a
     if counts["missing"] != take["capture"]["system"]:
         raise ValueError("pre-gain totals differ from capture")
-    checks = compare(runs, labelled_blocks(take), take["rejections"]["system"])
+    checks = compare(runs, labelled_blocks(take, period=period), take["rejections"]["system"], width=period)
     result = dict(runs=len(runs), totals=dict(counts), refused=checks)
     if "audio_server_pause" in take:
         result["pause"] = pause_reads(runs, take["audio_server_pause"], checks)
