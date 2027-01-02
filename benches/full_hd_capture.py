@@ -980,11 +980,13 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                     for name in ("system", "microphone")
                 }
                 from fixture_delivery import attach as attach_delivery
+                from fixture_native import attach as attach_native
                 from probe_handoffs import verify_summary
                 from probe_adjustments import verify_growth
                 from probe_packets import transitions
                 for name, steps in report["fixture_steps"].items():
                     attach_delivery(steps, tracks[name])
+                    attach_native(text, name, steps, tracks[name])
                     deliveries = [e["delivery"] for e in steps["edges"] if "gap" in e]
                     steps["returning_packets"] = verify_summary(text, name, deliveries)
                     steps["packet_growth"] = verify_growth(text, name, steps["edges"],
