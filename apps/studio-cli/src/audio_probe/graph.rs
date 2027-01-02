@@ -1732,6 +1732,9 @@ impl Stats {
                 trace.len()
             )?;
             let anchor = ClockAnchor::narrowest(std::array::from_fn(|_| ClockAnchor::read()));
+            if let Some(tail) = &self.tone_tail {
+                tail.write_callbacks(out, name, &anchor)?;
+            }
             writeln!(out, "{name} gap polls: {} pairs", trace.len())?;
             writeln!(
                 out,

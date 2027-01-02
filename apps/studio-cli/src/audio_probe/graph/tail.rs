@@ -1,6 +1,6 @@
 //! Private tone fixture only. Keep enough metadata to align later gaps with
 //! the profiler without extending the full scheduler and delivery history.
-use super::{Boundary, Interval, MAX_GAPS, NativePollTiming, Stats, recording_wait};
+use super::{Boundary, ClockAnchor, Interval, MAX_GAPS, NativePollTiming, Stats, recording_wait};
 use std::io::{self, Write};
 
 const LIMIT: usize = 4096;
@@ -16,6 +16,35 @@ struct Edge {
     peer: char,
     earlier_wait: Option<char>,
     direct: Option<char>,
+    callback: Option<Callback>,
+}
+
+struct Callback {
+    first: std::time::Instant,
+    offset: u64,
+    remaining: u64,
+    prior_frames: u64,
+}
+
+impl Callback {
+    fn read(prior: &Boundary, current: &Boundary, poll: &NativePollTiming) -> Option<Self> {
+        // Both inputs share this poll. Its first callback can belong to the peer.
+        let start = prior.dispatch.checked_add(poll.before_final_poll)?;
+        if start.checked_add(poll.until_dequeue)? != current.dequeued || prior.frames == 0 {
+            return None;
+        }
+        let first = start.checked_add(poll.until_first_process?)?;
+        let offset = poll.input_after_first?;
+        let remaining = current
+            .dequeued
+            .checked_duration_since(first.checked_add(offset)?)?;
+        Some(Self {
+            first,
+            offset: offset.as_nanos().try_into().ok()?,
+            remaining: remaining.as_nanos().try_into().ok()?,
+            prior_frames: prior.frames,
+        })
+    }
 }
 
 pub(super) struct Tail(Vec<Edge>);
@@ -150,7 +179,32 @@ impl Tail {
             peer,
             earlier_wait,
             direct: direct(poll, prior.frames),
+            callback: poll.and_then(|p| Callback::read(prior, current, p)),
         });
+    }
+
+    pub(super) fn write_callbacks(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        anchor: &ClockAnchor,
+    ) -> io::Result<()> {
+        writeln!(out, "Private tail callbacks {name}: {}", self.0.len())?;
+        for (i, edge) in self.0.iter().enumerate() {
+            let index = MAX_GAPS + i;
+            write!(out, "Private tail callback {name}: {index} {} ", edge.packet)?;
+            if let Some(sample) = &edge.callback {
+                let (low, high) = anchor.offset(sample.first, edge.after);
+                writeln!(
+                    out,
+                    "{} {low} {high} {} {}",
+                    sample.prior_frames, sample.offset, sample.remaining
+                )?;
+            } else {
+                writeln!(out, "unavailable")?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn write(
@@ -245,6 +299,53 @@ mod tests {
         assert!(report.contains("Private edge system: 65 66 128 128 16640 16896 U U U\n"));
         stats.enable_trace();
         assert!(stats.tone_tail.is_none());
+    }
+
+    #[test]
+    fn compact_callbacks_use_the_local_entry_and_the_same_clock_anchor() {
+        use std::time::Duration;
+        let ns = Duration::from_nanos;
+        let prior = Stats::test_boundary(clock(0), 0, 128);
+        let mut current = Stats::test_boundary(clock(1), 256, 512);
+        current.dequeued = prior.dispatch + ns(300);
+        let mut poll = NativePollTiming {
+            poll_request_ms: 10,
+            intervening_polls: 0,
+            intervening_time: None,
+            intervening_work: None,
+            previous_publication: None,
+            before_final_poll: ns(100),
+            until_dequeue: ns(200),
+            until_first_process: Some(ns(20)),
+            first_process_cpu: None,
+            input_after_first: Some(ns(130)),
+            phases: None,
+        };
+        let anchor = ClockAnchor {
+            before: prior.dispatch,
+            ns: 5_333_333,
+            after: prior.dispatch + ns(9),
+        };
+        let mut tail = Tail(Vec::with_capacity(2));
+        tail.record(65, &prior, &current, Some(0), Some(&poll));
+        poll.input_after_first = None;
+        tail.record(68, &prior, &current, None, Some(&poll));
+        let mut out = Vec::new();
+        tail.write_callbacks(&mut out, "system", &anchor).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "Private tail callbacks system: 2\n",
+                "Private tail callback system: 64 65 128 111 120 130 50\n",
+                "Private tail callback system: 65 68 unavailable\n",
+            )
+        );
+        poll.input_after_first = Some(ns(181));
+        assert!(Callback::read(&prior, &current, &poll).is_none());
+        poll.input_after_first = Some(ns(180));
+        assert_eq!(Callback::read(&prior, &current, &poll).unwrap().remaining, 0);
+        current.dequeued += ns(1);
+        assert!(Callback::read(&prior, &current, &poll).is_none());
     }
 
     #[test]
