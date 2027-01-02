@@ -459,7 +459,26 @@ def fixed_short_suggestions(text, takes, held, second_request):
         take["fixed_short_tip"] = expected
 
 
-def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None, trace=None, link=None):
+def intervening_result(text, folder, preserved, inspect):
+    """Only a confirmed segment from the failed take can be decoded."""
+    from pipewire_retry_recording import snapshot
+
+    lines = [s for s in text.splitlines() if s.startswith("Lite intervening failure")]
+    if folder is None and not lines:
+        return None
+    if folder is None or len(lines) != 1:
+        raise ValueError("unexpected failure count in a two-take comparison")
+    match = re.fullmatch(r"Lite intervening failure ([1-9]\d*) 1", lines[0])
+    if not match or snapshot(folder) != preserved:
+        raise ValueError("interrupted recording changed or has invalid counters")
+    result = inspect(folder, 30, int(match[1]), interrupted=True)
+    if result["segments"] != 1:
+        raise ValueError("intervening failure publication mismatch")
+    return result
+
+
+def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *,
+             set_period=None, trace=None, link=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
     held = (row.get("hold_first", False), row.get("hold_second", False))
@@ -514,13 +533,13 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             time.sleep(.12)
         if not row.get("uninterrupted"):
             row["pause"] = pause_recorder(task, proc, portal, cli, 95)
-        interrupted = None
+        interrupted = preserved = None
         if row.get("retry_between"):
-            second_graph = connect(graph[NODES[1]][1], intervening=True)
             from linux_cut_relink import check_detached
             from pipewire_retry_recording import capture_links, snapshot
             from probe_relink import ROUTES
 
+            second_graph = connect(graph[NODES[1]][1], intervening=True)
             interrupted = first_partial(folder, wait)
             if interrupted == first:
                 raise ValueError("interrupted recording reused the first folder")
@@ -570,16 +589,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     second, = set(folder.iterdir())-{first, interrupted}
     log.seek(0)
     text = log.read()
-    failures = re.findall(r"^Lite intervening failure (\d+) (\d+)$", text, re.M)
-    if interrupted is not None:
-        (submitted, published), = failures
-        if snapshot(interrupted) != preserved:
-            raise ValueError("retry changed the interrupted recording")
-        row["interrupted"] = inspect(interrupted, 30, int(submitted), interrupted=True)
-        if row["interrupted"]["segments"] != int(published) or int(published) != 1:
-            raise ValueError("intervening failure publication mismatch")
-    elif failures:
-        raise ValueError("unexpected failure in a two-take comparison")
+    failure = intervening_result(text, interrupted, preserved, inspect)
+    if failure is not None:
+        row["interrupted"] = failure
     if row.get("short_second"):
         text = slice_report(text)
     if any(held):

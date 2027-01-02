@@ -36,6 +36,43 @@ class PacketDuration(unittest.TestCase):
             packet_report(line, packets[::-1])
 
 
+class InterveningTake(unittest.TestCase):
+    def test_retry_requires_a_single_unchanged_interrupted_take(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from lite_compare import intervening_result
+        from pipewire_retry_recording import snapshot
+
+        read = Mock(return_value={"segments": 1})
+        line = "Lite intervening failure 44 1"
+        self.assertIsNone(intervening_result("", None, None, read))
+        with self.assertRaises(ValueError):
+            intervening_result(line, None, None, read)
+        with TemporaryDirectory() as path:
+            folder = Path(path)
+            saved, partial = folder/"00001.mp4", folder/"00002.partial.mp4"
+            saved.write_bytes(b"saved")
+            partial.write_bytes(b"partial")
+            before = snapshot(folder)
+            for wrong in ("", line+"\n"+line, line+"\nLite intervening failure", line[:-1]+"2",
+                          line.replace("44", "0")):
+                with self.assertRaises(ValueError):
+                    intervening_result(wrong, folder, before, read)
+            for file in (saved, partial):
+                previous = file.read_bytes()
+                file.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    intervening_result(line, folder, before, read)
+                file.write_bytes(previous)
+            read.assert_not_called()
+            self.assertEqual(intervening_result(line, folder, before, read), {"segments": 1})
+            read.assert_called_once_with(folder, 30, 44, interrupted=True)
+            read.return_value = {"segments": 2}
+            with self.assertRaises(ValueError):
+                intervening_result(line, folder, before, read)
+
+
 class SingleWorkerRates(unittest.TestCase):
     def test_comparison_uses_each_post_preview_slice_count(self):
         from lite_compare import scheduling_change, worker_readings
