@@ -1,7 +1,7 @@
 """Match private numbered playback to repeats without exposing source offsets."""
 from collections import Counter
 
-from numbered_coverage import coverage
+from numbered_coverage import coverage, expand
 from numbered_return_report import signal
 from numbered_returns import PACKET, parse_labels
 
@@ -19,6 +19,31 @@ def order(labels):
     if steps == [2*PACKET, -PACKET, 2*PACKET]:
         return "reversed"
     return "other"
+
+
+def source_steps(data, track):
+    """Compare only successive accepted deliveries with two complete labels."""
+    labels = expand(data)
+    rejected = track["rejected"]
+    steps = {}
+    for edge in track.get("gaps", []):
+        p = edge["packet_index"]
+        if not 0 < p < data["packets"] or p in steps:
+            raise ValueError("invalid numbered gap position")
+        if p in rejected or p-1 in rejected:
+            step = "rejected"
+        elif p not in labels or p-1 not in labels:
+            step = "unknown"
+        else:
+            skipped = labels[p]-labels[p-1]-PACKET
+            if skipped == 0:
+                step = "continuous"
+            elif skipped == edge["frames"]:
+                step = "equal_gap"
+            else:
+                step = "overlap" if skipped < 0 else "other_skip"
+        steps[p] = step
+    return steps
 
 
 def attach(text, sizes, track):
@@ -43,6 +68,9 @@ def attach(text, sizes, track):
         pending[packet] = dict(order=kind, steps=item["steps"], next_labels=item["next_labels"],
                                absent=repeat["absent_from_accepted"])
     # The profiler can still use the original events if a later bracket fails.
+    steps = source_steps(data, track)
+    for edge in track.get("gaps", []):
+        edge["source_step"] = steps[edge["packet_index"]]
     for packet, result in pending.items():
         events[packet]["source"] = result
     return dict(verified=data["verified"], packets=data["packets"], orders=dict(by_order),

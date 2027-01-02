@@ -41,6 +41,17 @@ system channel failures: 0 retained, 0 omitted"""
             with self.assertRaises(ValueError):
                 source.attach(text.replace(old, new), sizes, track)
 
+    def test_source_steps_keep_unknown_and_rejected_edges_separate(self):
+        data = dict(packets=9, verified=8, runs=[[0, 0, 2], [2, 384, 1], [3, 768, 1],
+                                                 [4, 768, 1], [6, 1024, 3]])
+        track = dict(rejected={7}, gaps=[dict(packet_index=i, frames=128) for i in range(1, 9)])
+        self.assertEqual(list(source.source_steps(data, track).values()),
+                         ["continuous", "equal_gap", "other_skip", "overlap", "unknown", "unknown",
+                          "rejected", "rejected"])
+        for index in [0, 8, 9]:
+            with self.assertRaises(ValueError):
+                source.source_steps(data, dict(track, gaps=track["gaps"]+[dict(packet_index=index, frames=128)]))
+
     def test_incomplete_labels_keep_the_profiler_and_still_fail_the_take(self):
         text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted
 system numbered repeat: 2 0 256 128 384

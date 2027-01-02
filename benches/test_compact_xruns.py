@@ -135,6 +135,19 @@ class CompactXruns(unittest.TestCase):
             self.assertEqual(result["loss"], {"unassigned": {"irregular": dict(missing=96, shared=64)}})
             self.assertEqual(result["endpoint_change"], {kind: {"rise": dict(missing=96, shared=64)}})
 
+    def test_mixed_clock_steps_and_audio_labels_are_independent(self):
+        for width, label, progress in [(144, "continuous", "equal_gap"),
+                                       (288, "unknown", "longer"), (0, "equal_gap", "balanced")]:
+            # Two 144-frame steps first shorten then lengthen.
+            stamps = [0, 144, 216, 432+width, 576+width]
+            history = [dict(sequence=i, stamp=t*10**9//48000, duration=144, inputs=dict(node=0))
+                       for i, t in enumerate(stamps)]
+            edge = dict(before=144, after=432+width, frames=144, source_step=label)
+            ranges = [dict(system=dict(gaps=[0]), frames=112), dict(system=dict(gaps=[0]), frames=32)]
+            result = compact.loss_phases("system", "node", history, history[1:4], [edge], ranges)
+            self.assertEqual(result["progress"], [dict(change="flat", clock=progress, source=label,
+                                                       missing=144, shared=0)])
+
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
         self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")

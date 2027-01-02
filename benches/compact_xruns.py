@@ -141,6 +141,19 @@ def endpoint_change(history, counts, by_frame, edge):
     return state, next(iter(signs)) if len(signs) == 1 else "mixed"
 
 
+def irregular_progress(history, by_frame, edge):
+    """For one unique bracket, compare scheduled ticks with declared period lengths."""
+    first, = by_frame[edge["before"]]
+    last, = by_frame[edge["after"]]
+    nominal = sum(history[i]["duration"] for i in range(first, last))
+    net = edge["after"]-edge["before"]-nominal
+    if net == 0:
+        return "balanced"
+    if net == edge["frames"]:
+        return "equal_gap"
+    return "shorter" if net < 0 else "longer"
+
+
 def loss_phases(name, node, history, worker, edges, ranges):
     """Separate observed counter deltas from their possible overlap with mixed loss."""
     by_frame = defaultdict(list)
@@ -158,12 +171,15 @@ def loss_phases(name, node, history, worker, edges, ranges):
                   after=counts[-1]-counts[end])
     buckets = {}
     changes = {}
+    progress = {}
 
-    def charge(table, group, state, part):
-        item = table.setdefault(group, {}).setdefault(state, dict(missing=0, shared=0))
+    def count(item, part):
         item["missing"] += part["frames"]
         if all(key in part for key in INPUTS):
             item["shared"] += part["frames"]
+
+    def charge(table, group, state, part):
+        count(table.setdefault(group, {}).setdefault(state, dict(missing=0, shared=0)), part)
 
     for part in ranges:
         if name not in part:
@@ -179,6 +195,12 @@ def loss_phases(name, node, history, worker, edges, ranges):
                 if match in ("irregular", "ambiguous"):
                     change, kind = endpoint_change(history, counts, by_frame, edge)
                     charge(changes, kind, change, part)
+                    if kind == "mixed":
+                        clock = irregular_progress(history, by_frame, edge)
+                        key = (change, clock, edge.get("source_step"))
+                        item = progress.setdefault(key, dict(change=change, clock=clock, source=key[2],
+                                                             missing=0, shared=0))
+                        count(item, part)
             else:
                 left, right = match
                 # Both transitions up to the return and the very next
@@ -195,7 +217,7 @@ def loss_phases(name, node, history, worker, edges, ranges):
                 state = "flat" if counts[left] == counts[stop] else "rise"
         charge(buckets, phase, state, part)
     return dict(extra_cycles=dict(before=start, after=len(history)-end-1),
-                deltas=deltas, loss=buckets, endpoint_change=changes)
+                deltas=deltas, loss=buckets, endpoint_change=changes, progress=list(progress.values()))
 
 
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
