@@ -70,6 +70,42 @@ def verify_mix(text, traces, tracks):
     return result
 
 
+def verify_repeat_mix(text, take, tracks):
+    """Rebuild both sides of an equal-width repeat on the fixed 128-frame route."""
+    result = {}
+    for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
+        verify_rejections(take, name)
+        trace = take["rejections"][name]
+        track = tracks[name]
+        prefix = label+" repeat coverage"
+        lines = [line for line in text.splitlines() if line.startswith(prefix)]
+        expected = []
+        rows = result[name] = []
+        for r in trace["rows"]:
+            if r["reasons"] or r.get("start_step") != 0:
+                continue
+            for link in r["neighbors"]:
+                if link["role"] != "following":
+                    continue
+                index = link["gap"]
+                gap = track["gaps"][index]
+                pair = trace["gap_packets"][index]
+                if (gap["frames"] != PACKET or not pair["prior"]["accepted"]
+                        or not pair["returning"]["accepted"]):
+                    continue
+                if gap["start"]+PACKET != r["start"]:
+                    raise ValueError("repeat position differs from gap end")
+                prior = distinct([gap], track["mix_returns"])
+                repeat = distinct([r], track["mix_returns"])
+                rows.append(dict(packet=r["packet"], gap=index, prior=prior, repeat=repeat))
+                expected.append(f'{prefix} at packet {r["packet"]}: preceding gap {prior["missing"]} '
+                                f'of {prior["positions"]} frames missing, repeated position '
+                                f'{repeat["missing"]} of {repeat["positions"]} frames missing.')
+        if lines != expected or len(rows) != trace.get("repeated_returns", {}).get("reported", 0):
+            raise ValueError("inconsistent repeat mix coverage")
+    return result
+
+
 def review(take):
     stage = take["stage"]
     if stage == "complete" and "discontinuity" not in take:

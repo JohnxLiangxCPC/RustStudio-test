@@ -844,6 +844,9 @@ def retain_labelled_packets(report, tracks, text):
         steps["returning_packets"] = verify_summary(text, name, deliveries)
         steps["packet_growth"] = verify_growth(text, name, steps["edges"],
                                                transitions(text, name)["events"])
+    if "rejoin" in report:
+        from fixture_admission import verify_repeat_mix
+        report["repeat_mix"] = verify_repeat_mix(text, report, tracks)
     from fixture_silence import capture as stereo_returns
     report["stereo_returns"] = stereo_returns(text, report, tracks)
     if "rejoin" in report or "audio_server_pause" in report:

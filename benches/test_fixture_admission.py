@@ -38,6 +38,34 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(line)
 
+    def test_repeat_coverage_uses_distinct_adjacent_intervals(self):
+        from fixture_admission import verify_repeat_mix
+        t = refused()
+        trace = t["rejections"]["system"]
+        trace["rows"][0]["reasons"] = []
+        trace["repeated_returns"] = dict(reported=1)
+        text = ("System audio repeat coverage at packet 22: preceding gap 128 of 128 frames missing, "
+                "repeated position 0 of 128 frames missing.")
+
+        def check(line):
+            return verify_repeat_mix(line, t, t["cycles"])["system"]
+
+        row, = check(text)
+        self.assertEqual(row["prior"], dict(positions=128, missing=128))
+        self.assertEqual(row["repeat"], dict(positions=128, missing=0))
+        for bad in ("", text.replace("128 of", "0 of"), text.replace("22:", "23:"), text+"\n"+text):
+            with self.assertRaises(ValueError):
+                check(bad)
+        track = t["cycles"]["system"]
+        track["gaps"][0]["start"] = -100
+        trace["rows"][0]["start"] = 28
+        track["mix_returns"][0].update(start=0, end=32)
+        row, = check(text.replace("128 of 128", "28 of 28").replace("0 of", "4 of"))
+        self.assertEqual(row["repeat"]["missing"], 4)
+        trace["rows"][0]["reasons"] = ["pause"]
+        trace.pop("repeated_returns")
+        self.assertEqual(check(""), [])
+
     def test_repeated_clock_preserves_decisions_not_xrun_assignments(self):
         t = refused()
         expected = dict(packet=22, start_step=0, cycle_step=0, mix_overlap=0, skip_before=0,
