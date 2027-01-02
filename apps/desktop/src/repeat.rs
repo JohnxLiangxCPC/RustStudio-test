@@ -535,6 +535,19 @@ pub(super) fn check(
         assert!(app.recorder.cancelled_repeat_folder().is_none());
         if compare {
             print_holes(app);
+            if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_SLICE").is_some() {
+                let ctx = egui::Context::default();
+                let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+                output.textures_delta.clear();
+                let mut tips = output.shapes.iter().filter_map(|item| match &item.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Saved buffer gaps rose") => {
+                        Some(t.galley.text())
+                    }
+                    _ => None,
+                });
+                println!("Lite slice tip {}", tips.next().unwrap_or("none"));
+                assert!(tips.next().is_none());
+            }
             let text =
                 super::audio_report::comparison::copy_comparison(app, egui::vec2(640.0, 900.0));
             assert!(!text.contains(&app.folder));

@@ -448,6 +448,25 @@ def verify_return(text, initial, middle, takes, *, hold_first=False):
             take["lengths"].append(dict(packets=packets, raw_frames=frames, middle_packets=count))
 
 
+def check_slice_tip(text, takes):
+    """The slice-only trial uses matching settings and verifies allowed CPU counts separately."""
+    tips = re.findall(r"^Lite slice tip (.*)$", text, re.M)
+    sizes = [value for take in takes for value in take["packets"]]
+    fixed = len(set(sizes)) == 1 and sizes[0].isdigit() and int(sizes[0]) > 0
+    rates = []
+    for take in takes:
+        system, mic, shared = take["holes"]
+        rates.append(Fraction((system+mic-shared)*60000, take["decoded"]["pictures"]*1600))
+    old, new = ("<0.01" if 0 < rate < Fraction(1, 100) else f"{float(rate):.2f}" for rate in rates)
+    expected = "none"
+    if fixed and rates[1] > rates[0] and old != new:
+        expected = (f"Saved buffer gaps rose from {old} to {new} ms/min with the short time slice on. "
+                    "Try turning it off for another take under similar load.")
+    if tips != [expected]:
+        raise ValueError("slice advice disagrees with saved gap rates")
+    return expected != "none"
+
+
 def slice_report(text):
     """Reconstruct the post-preview rate change from the two raw counter ranges."""
     label = "Lite comparison Audio CPU time slice  ·  Previous inherited  ·  Latest 500 µs"
@@ -610,7 +629,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if "middle_period" in row:
             switch(0, graph)
             time.sleep(.12)
-        if not row.get("uninterrupted"):
+        if not row.get("uninterrupted") and not row.get("pause_short"):
             row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         interrupted = preserved = None
         if row.get("retry_between"):
@@ -643,6 +662,10 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             a, b = row["slices"]
             if not a["worker_ns"] == a["leader_ns"] == b["leader_ns"] > b["worker_ns"] == SHORT_NS:
                 raise ValueError("short slice was not limited to the second audio worker")
+            if row.get("pause_short"):
+                time.sleep(.28)
+                task = capture_task(json.loads(dump()), second_graph)
+                row["second_pause"] = pause_recorder(task, proc, portal, cli, 95)
         if any(held):
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
@@ -684,10 +707,12 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if row["requests"] != [str(int(setting)) for setting in held]:
             raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
-                         require_first_gap=not row.get("uninterrupted"),
+                         require_first_gap=not (row.get("uninterrupted") or row.get("pause_short")),
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False),
                          hold_first=held[0], hold_second=held[1])
     single_worker_rates(text, row["takes"])
+    if row.get("short_second"):
+        row["slice_tip"] = check_slice_tip(text, row["takes"])
     if any(held):
         advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
         if len(advice) != 2:
@@ -720,7 +745,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
         hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False,
-        cancel_retry=False):
+        cancel_retry=False, pause_short=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 256, 512):
@@ -728,6 +753,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if pause_short:
+        if not short_second or uninterrupted:
+            raise ValueError("second pause requires an interrupted short slice comparison")
+        row["pause_short"] = True
     if retry_between is True:
         retry_between = "microphone"
     if retry_between is not False:

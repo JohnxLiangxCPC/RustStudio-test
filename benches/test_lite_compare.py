@@ -5,6 +5,28 @@ from lite_compare import check, single_worker_rates, worker_rates
 
 
 class PacketDuration(unittest.TestCase):
+    def test_short_slice_tip_tracks_distinct_duration_and_rounded_rates(self):
+        from lite_compare import check_slice_tip, run
+        pair = [dict(packets=["128", "128"], holes=[16, 16, 16], decoded=dict(pictures=30)),
+                dict(packets=["128", "128"], holes=[32, 32, 0], decoded=dict(pictures=60))]
+        tip = ("Lite slice tip Saved buffer gaps rose from 20.00 to 40.00 ms/min with the short time slice on. "
+               "Try turning it off for another take under similar load.\n")
+        self.assertTrue(check_slice_tip(tip, pair))
+        no_tip = "Lite slice tip none\n"
+        for bad in ("", tip*2, no_tip, tip.replace("40.00", "80.00")):
+            with self.assertRaises(ValueError):
+                check_slice_tip(bad, pair)
+        self.assertFalse(check_slice_tip(no_tip, pair[::-1]))
+        pair[1]["holes"][2] = 32
+        self.assertFalse(check_slice_tip(no_tip, pair))
+        pair[0]["decoded"]["pictures"] = 300000
+        pair[1]["decoded"]["pictures"] = 300000
+        self.assertFalse(check_slice_tip(no_tip, pair))
+        with self.assertRaises(ValueError):
+            run(".", ".", 128, pause_short=True)
+        with self.assertRaises(ValueError):
+            run(".", ".", 128, short_second=True, pause_short=True, uninterrupted=True)
+
     def test_fixed_hint_requires_published_holes_on_the_short_input(self):
         from lite_compare import fixed_short_suggestions
         for holes, packets, mask in (([0, 128], ["128", "128"], 2),
