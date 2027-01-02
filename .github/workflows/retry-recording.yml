@@ -1,7 +1,7 @@
-name: Trace both workers for single microphone switches at both playback frequencies
+name: Require a real old microphone marker on each injected side and verify the matching clean recordings
 on:
   push:
-    branches: [probe/trace-both-workers-1224-20270102]
+    branches: [probe/marker-positive-1225-20270102]
 permissions:
   contents: read
 env:
@@ -55,6 +55,17 @@ jobs:
                       }
           """+marker)
           p.write_text(s)
+          p=Path("benches/pipewire_retry_recording.py")
+          s=p.read_text()
+          position="                out.writeframes(period * (20*45))"
+          assert s.count(position)==1
+          s=s.replace(position,"""                if hz==1160 and os.environ.get("ADD_OLD_TONE"):
+                              side=int(os.environ["ADD_OLD_TONE"])
+                              def sample(n,i):
+                                  return round(4096*(math.sin(math.tau*hz*n/48000)+(i==side)*math.sin(math.tau*440*n/48000)))
+                              period=b"".join(struct.pack("<hh",sample(n,0),sample(n,1)) for n in range(2400))
+          """+position)
+          p.write_text(s)
           PY
       - name: Build Lite with release optimizations
         run: |
@@ -74,7 +85,7 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Verify separated playback with both gap traces
+      - name: Verify stereo returns against PCM and MP4 boundaries
         shell: bash
         run: |
           failed=0
@@ -96,7 +107,7 @@ jobs:
           import traceback
           from lite_pause_retry import run
           errors=0
-          for case,control in (("switch-clean",""),("switch-mic","old"),("switch-system","new"),("switch-mic","both"),("switch-mic",""),("switch-mic","new")):
+          for case,control in (("switch-clean",""),("switch-mic","old"),("switch-system","new"),("switch-mic","both")):
               try:
                   os.environ["REPEAT_RETRY_CONTROL"]=control
                   row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,input_marker=True,system_hz=2640)
@@ -117,57 +128,19 @@ jobs:
                   print("::error::"+json.dumps(dict(failure=type(error).__name__,case=case,control=control,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
-            exit 1
-          fi
-      - name: Verify original playback with both gap traces
-        if: always() && !cancelled()
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json,os
-          import traceback
-          from lite_pause_retry import run
-          errors=0
-          for case,control in (("switch-clean",""),("switch-mic","old"),("switch-system","new"),("switch-mic","both"),("switch-mic","")):
+          for side in (0,1):
+              os.environ["ADD_OLD_TONE"]=str(side)
+              os.environ["REPEAT_RETRY_CONTROL"]="both"
               try:
-                  os.environ["REPEAT_RETRY_CONTROL"]=control
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,input_marker=True,system_hz=660)
-                  assert row["stage"]=="complete"
-                  result=dict(case=case,control=control,playback=row.get("system_hz",660))
-                  for key,target,hz in (("archived","old",440),("saved","new",1160)):
-                      part=row[key]
-                      assert part["microphone_hz"]==hz and part["excluded_peak"] and part["mp4"]==part["aac"]
-                      data={n:v["rejected_repeats"] for n,v in part["inputs"].items()}
-                      result[key]=[part["files"],hz,part["pictures"],data,part["original_440"],part["excluded_peak"]]
-                      if control in (target,"both") and "first_timing" not in data["microphone"]:
-                          raise ValueError("missing repeat on "+target)
-                  print("::notice::"+json.dumps(result,separators=(",",":")),flush=True)
-              except Exception as error:
-                  errors+=1
-                  for note in getattr(error,"__notes__",[]):
-                      if note.startswith(("Paired marker","Original marker","Adjacent 440/")): print("::error::"+control+" "+note[:1150])
-                  print("::error::"+json.dumps(dict(failure=type(error).__name__,case=case,control=control,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                  run(Path("/lite"),Path("/portal"),"switch-mic",aac_edits=True,input_marker=True,system_hz=2640)
+              except ValueError as e:
+                  assert str(e)=="unexpected 440 Hz at microphone input after switch"
+                  marker,=[json.loads(s.removeprefix("Original marker ")) for s in e.__notes__ if s.startswith("Original marker ")]
+                  print("::notice::injected",side,json.dumps(marker,separators=(",",":")))
+                  for key in ("input","limited","mp4","aac"):
+                      assert marker[key][side]>5 and marker[key][1-side]==0
+              else:
+                  raise AssertionError("undetected original marker")
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" || failed=1
