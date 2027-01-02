@@ -734,6 +734,29 @@ fn audio_worker_rates_use_each_snapshot_and_skip_empty_intervals() {
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) fn print_retry_returns(inputs: &[studio_recorder::InputDiagnostics; 2]) {
+    // Snapshot the worker before opening the archived report. Only counters
+    // cross the test boundary, never PCM, folder names or host timestamps.
+    for (name, input) in ["system", "microphone"].into_iter().zip(inputs) {
+        let timing = input.timing.unwrap();
+        let graph = timing.graph.unwrap();
+        let mut line = format!(
+            "Lite return counts {name} {} {} {} {}",
+            timing.gaps, graph.empty_marked, graph.empty_zero_returns, graph.empty_zero_return_frames
+        );
+        if let Some(read) = graph.first_empty_zero_read {
+            write!(
+                line,
+                " {} {} {} {}",
+                read.zero, read.signal, read.missing, read.unchecked
+            )
+            .unwrap();
+        }
+        println!("{line}");
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Control) {
     let timing = signal.audio_worker_timing();
     let recording = signal.recording_worker_timing();

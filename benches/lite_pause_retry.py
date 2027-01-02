@@ -425,6 +425,50 @@ def compare_return_history(counts, lengths, reference, cut_delta, decode):
     return result
 
 
+def verify_zero_returns(trace, output, action, inputs):
+    """Match the original worker with its later clipboard rows, on each input."""
+    from pipewire_audio import graph_markers
+
+    prefix = "Lite return counts "
+    counts = [line for line in trace.splitlines() if line.startswith(prefix)]
+    marker = f"Lite {action} First all-zero return positions"
+    rows = [line for line in output.splitlines() if line.startswith(marker)]
+    expected = []
+    for (name, label), line in zip(LABELS.items(), counts, strict=True):
+        match = re.fullmatch(prefix+name+r" (\d+) (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+) (\d+))?", line)
+        if not match:
+            raise ValueError("missing input return snapshot")
+        gaps, marked, packets, frames = map(int, match.groups()[:4])
+        if (gaps != inputs[name]["gaps"] or not packets <= marked <= gaps
+                or not packets <= frames <= 9600*packets or bool(packets) != (match[5] is not None)):
+            raise ValueError("inconsistent EMPTY return snapshot")
+        heading = f"Lite {action} Input timestamp gaps  ·  {label}  ·  "
+        summary, = [s for s in output.splitlines() if s.startswith(heading)]
+        field = (f"First packet entirely zero after {packets} of {marked} EMPTY-marked gaps "
+                 f"({frames} raw frames before clock acceptance, separate from missing frames)")
+        if [s for s in summary.split("  ·  ") if s.startswith("First packet entirely zero")] != ([field] if packets else []):
+            raise ValueError("wrong EMPTY summary on retry")
+        report = dict(marked=marked, packets=packets, frames=frames)
+        if packets:
+            zero, signal, missing, unchecked = map(int, match.groups()[4:])
+            length = zero+signal+missing+unchecked
+            if (not 1 <= length <= 9600 or not packets-1 <= frames-length <= (packets-1)*9600
+                    or "missing" in inputs[name] and missing > inputs[name]["missing"]):
+                raise ValueError("impossible first zero read on retry")
+            report["first_read"] = dict(zero=zero, signal=signal, missing=missing, unchecked=unchecked)
+            expected.append(f"{marker}  ·  {label}  ·  Before gain {zero} zero, {signal} with signal, "
+                            f"{missing} missing, {unchecked} unchecked")
+        if " empty markers:" in trace:
+            raw = graph_markers(trace, name, gaps)
+            totals = dict(packets=packets, frames=frames) if marked else None
+            if (raw["empty_marked"] != marked or raw.get("empty_zero_returns") != totals
+                    or raw.get("first_empty_zero_read") != report.get("first_read")):
+                raise ValueError("worker and recorder disagree about EMPTY returns")
+        inputs[name]["empty_returns"] = report
+    if rows != expected:
+        raise ValueError("wrong first zero read on retry")
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -432,22 +476,22 @@ def review(row, text, first, saved, inspect):
     row["stage"] = "compare-reports"
     system_hz = row.get("system_hz", 660)
     edited = row.get("aac_edits", False)
-    if edited or "Lite worker timing ns" in text:
-        first_report, retry_report = text.split("Lite finished first attempt.")
+    first_report, retry_report = text.split("Lite finished first attempt.")
     repeat = row.get("repeat")
     traced = row.get("packet_edges", False) or bool(repeat) or bool(row.get("return_tones"))
     first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
     retry_order = [retry] * (2 if repeat in ("retry", "both") else 1) if retry else []
     before = marker_counts(text, first_order, "archived", traced=traced)
     after = copied(text, retry_order, traced=traced)
+    verify_zero_returns(first_report, retry_report, "archived", before)
+    verify_zero_returns(retry_report, retry_report, "copied", after)
     if access:
         from lite_pause_access import compare_reports
         compare_reports(text, before, after, switch)
         if repeat:
-            original, replacement = text.split("Lite finished first attempt.")
             for name in LABELS:
-                verify_runs(replacement, original, "archived", name, before[name])
-                verify_runs(replacement, replacement, "copied", name, after[name])
+                verify_runs(retry_report, first_report, "archived", name, before[name])
+                verify_runs(retry_report, retry_report, "copied", name, after[name])
     retained = 2 if row.get("two_files") else 1
     frames = interrupted_pictures(text, retained)
     pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)

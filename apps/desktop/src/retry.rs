@@ -630,7 +630,8 @@ impl PriorTake {
             if row.starts_with("Input timestamp gaps  ·")
                 || row.starts_with("PipeWire dequeue  ·")
                 || (pause_retry
-                    && (row.starts_with("Pause-marked gaps  ·")
+                    && (row.starts_with("First all-zero return positions  ·")
+                        || row.starts_with("Pause-marked gaps  ·")
                         || row.starts_with("Pause and EMPTY  ·")
                         || row.starts_with("PipeWire stream pause  ·")
                         || row.starts_with("Short PipeWire packets  ·")))
@@ -817,6 +818,9 @@ pub(super) fn retry_private(
     }
     let (mode, segments, duration) = (files.mode, files.count.get(), files.video_duration);
     let audio = desktop.recorder.interrupted_audio.clone().unwrap();
+    if std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some() {
+        super::audio_report::print_retry_returns(&signal.input_diagnostics().unwrap());
+    }
     super::audio_report::check_worker_timing(&audio, &signal);
     super::audio_report::check_interrupted_tail(&signal, &audio);
     assert!(audio.starts_with(&format!("Interrupted take audio  ·  {}", mode.name())));

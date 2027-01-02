@@ -2497,12 +2497,16 @@ fn lite_session() {
             );
             text.clone()
         };
+        if check_saved {
+            audio_report::print_retry_returns(desktop.recorder.saved_inputs.as_ref().unwrap());
+        }
         let saved = check_saved.then(|| copy_saved(&mut desktop));
         take.verify(&ctx, &mut desktop);
         if let Some(saved) = saved {
             assert_eq!(saved, copy_saved(&mut desktop));
             for row in saved.lines() {
                 if row.starts_with("Input timestamp gaps  ·")
+                    || row.starts_with("First all-zero return positions  ·")
                     || row.starts_with("Pause-marked gaps  ·")
                     || row.starts_with("Pause and EMPTY  ·")
                     || row.starts_with("PipeWire stream pause  ·")

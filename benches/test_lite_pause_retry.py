@@ -11,6 +11,36 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_archived_return_and_replacement_are_independent(self):
+        from lite_pause_retry import verify_zero_returns
+        first = "Lite return counts system 2 1 1 128 80 16 8 24\nLite return counts microphone 0 0 0 0"
+        saved = "Lite return counts system 0 0 0 0\nLite return counts microphone 1 1 0 0"
+        text = """Lite archived Input timestamp gaps  ·  System audio  ·  2 before mixing  ·  First packet entirely zero after 1 of 1 EMPTY-marked gaps (128 raw frames before clock acceptance, separate from missing frames)
+Lite archived First all-zero return positions  ·  System audio  ·  Before gain 80 zero, 16 with signal, 8 missing, 24 unchecked
+Lite archived Input timestamp gaps  ·  Microphone  ·  0 before mixing
+Lite copied Input timestamp gaps  ·  System audio  ·  0 before mixing
+Lite copied Input timestamp gaps  ·  Microphone  ·  1 before mixing"""
+        def check(trace=first, output=text):
+            old = dict(system=dict(gaps=2), microphone=dict(gaps=0))
+            new = dict(system=dict(gaps=0), microphone=dict(gaps=1))
+            verify_zero_returns(trace, output, "archived", old)
+            verify_zero_returns(saved, output, "copied", new)
+            return old["system"]["empty_returns"], new["microphone"]["empty_returns"]
+
+        before, after = check()
+        self.assertEqual(before["first_read"], dict(zero=80, signal=16, missing=8, unchecked=24))
+        self.assertEqual(after, dict(marked=1, packets=0, frames=0))
+        for altered in (first.replace("128", "129"), saved, first+"\n"+first, first.splitlines()[0],
+                        first.replace("80 16 8 24", "80 16 8 25"), first.replace("80 16 8 24", "").strip()):
+            with self.assertRaises(ValueError):
+                check(trace=altered)
+        line = text.splitlines()[1]
+        for altered in (text.replace("80 zero", "81 zero"), text.replace("128 raw", "127 raw"),
+                        text.replace(line, ""), text+"\n"+line, text+"\n"+line.replace("archived", "copied"),
+                        text.replace(line, line.replace("System audio", "Microphone"))):
+            with self.assertRaises(ValueError):
+                check(output=altered)
+
     def test_return_audio_uses_the_reported_stereo_window_across_an_edit(self):
         import math
         from lite_pause_retry import return_audio
