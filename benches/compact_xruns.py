@@ -1,5 +1,5 @@
 """Join compact recorder gaps to unambiguous follower counters during the worker sample."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 import json
 
 from compact_gaps import INPUTS, WAITS
@@ -229,6 +229,33 @@ def endpoint_change(history, counts, by_frame, edge):
     return state, next(iter(signs)) if len(signs) == 1 else "mixed"
 
 
+DriverSteps = namedtuple("DriverSteps", "normal repeated rounded short wide xruns")
+
+
+def driver_steps(history, first, last):
+    """Compare consecutive profiler observations, not inferred callback counts."""
+    normal = repeated = rounded = short = wide = 0
+    for i in range(first, last):
+        cycle, following = history[i], history[i+1]
+        distance = ticks(following["stamp"])-ticks(cycle["stamp"])
+        if following["stamp"] == cycle["stamp"]:
+            repeated += 1
+        elif not distance:
+            rounded += 1
+        elif distance < cycle["duration"]:
+            short += 1
+        elif distance > cycle["duration"]:
+            wide += 1
+        else:
+            normal += 1
+    values = [cycle.get("driver_xruns") for cycle in history[first:last+1]]
+    known = [v for v in values if v is not None]
+    if any(b < a for a, b in zip(known, known[1:])):
+        raise ValueError("driver counter reset in shared window")
+    delta = None if None in values else values[-1]-values[0]
+    return DriverSteps(normal, repeated, rounded, short, wide, delta)
+
+
 def irregular_progress(history, by_frame, edge):
     """For one unique bracket, compare scheduled ticks with declared period lengths."""
     first, = by_frame[edge["before"]]
@@ -285,8 +312,10 @@ def loss_phases(name, node, history, worker, edges, ranges, *, windows=()):
         span = endpoint_span(history, by_frame, edge)
         edge["xrun_change"] = counter_change(counts, span)
         unique = span and span[0] == span[1] and span[2] == span[3]
-        edge["driver_progress"] = (irregular_progress(history, by_frame, edge)
-                                   if unique and "source_coverage" in edge else None)
+        edge["unique_clock"] = bool(unique)
+        if "source_coverage" in edge:
+            edge["driver_progress"] = irregular_progress(history, by_frame, edge) if unique else None
+            edge["driver_steps"] = driver_steps(history, span[0], span[3]) if unique else None
     start = next((i for i, c in enumerate(history) if c == worker[0]), None)
     if start is None or history[start:start+len(worker)] != worker:
         raise ValueError("worker sample disagrees with capture history")
@@ -381,15 +410,25 @@ def shared_losses(tracks, ranges):
             edge = tracks["system"]["gaps"][part["system"]["gaps"][0]]
             if "source_coverage" in edge:
                 source = edge["source_coverage"], edge["driver_progress"]
-        groups[sw, sx, mw, mx, same, source] += part["frames"]
+        timing = None
+        if same and source is not None:
+            mic = tracks["microphone"]["gaps"][part["microphone"]["gaps"][0]]
+            if edge["unique_clock"] and mic["unique_clock"]:
+                callbacks = tuple((e.get("callback") or {}).get("period") for e in (edge, mic))
+                timing = edge["driver_steps"], callbacks
+        groups[sw, sx, mw, mx, same, source, timing] += part["frames"]
     rows = []
-    for (sw, sx, mw, mx, same, source), frames in groups.items():
+    for (sw, sx, mw, mx, same, source, timing), frames in groups.items():
         row = dict(system=dict(wait=sw, xruns=sx), microphone=dict(wait=mw, xruns=mx),
                    same_ticks=same, frames=frames)
         if source is not None:
             (step, spacing, zeros, skip, low, high), progress = source
             row["source"] = dict(step=step, zero_spacing=spacing, zero_packets=zeros, skipped=skip,
                                  absent=None if skip is None else [low, high], driver_progress=progress)
+        if timing is not None:
+            steps, callbacks = timing
+            row["driver"] = steps._asdict()
+            row["callbacks"] = dict(zip(INPUTS, callbacks, strict=True))
         rows.append(row)
     return rows
 

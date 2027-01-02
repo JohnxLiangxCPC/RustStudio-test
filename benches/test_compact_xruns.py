@@ -321,8 +321,32 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         first, second, last = compact.shared_losses(tracks, ranges)
         self.assertEqual(first["source"], dict(step="equal_gap", zero_spacing=None, zero_packets=0,
                                                skipped=144, absent=[16, 144], driver_progress="equal_gap"))
+        self.assertEqual(first["driver"], dict(normal=0, repeated=0, rounded=0, short=0, wide=1, xruns=None))
+        self.assertEqual(first["callbacks"], dict(system=None, microphone=None))
         self.assertIsNone(second["source"]["driver_progress"])
+        self.assertNotIn("driver", second)
         self.assertNotIn("source", last)
+
+    def test_shared_driver_steps_do_not_count_rounding_as_a_repeated_stamp(self):
+        stamps = [0, 3_000_000, 6_000_000, 6_000_000, 6_000_001, 7_500_000, 12_000_000, 15_000_000]
+        history = [dict(sequence=i, stamp=t, duration=144, inputs=dict(node=0), driver_xruns=i//2)
+                   for i, t in enumerate(stamps)]
+        edge = dict(before=144, after=576, frames=288, wait_class="S", callback=dict(period="reached"),
+                    source_coverage=("equal_gap", None, 0, 288, 288, 288))
+        compact.loss_phases("system", "node", history, history, [edge], [])
+        mic = dict(edge, callback=dict(period="below"))
+        tracks = dict(system=dict(gaps=[edge]), microphone=dict(gaps=[mic]))
+        ranges = [dict(system=dict(gaps=[0]), microphone=dict(gaps=[0]), frames=128)]
+        row, = compact.shared_losses(tracks, ranges)
+        self.assertEqual(row["driver"], dict(normal=1, repeated=1, rounded=1, short=1, wide=1, xruns=3))
+        self.assertEqual(row["callbacks"], dict(system="reached", microphone="below"))
+        mic["unique_clock"] = False
+        self.assertNotIn("driver", compact.shared_losses(tracks, ranges)[0])
+        del history[3]["driver_xruns"]
+        self.assertIsNone(compact.driver_steps(history, 1, 6).xruns)
+        history[4]["driver_xruns"] = 0
+        with self.assertRaisesRegex(ValueError, "driver counter reset"):
+            compact.driver_steps(history, 1, 6)
 
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):
         history = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=c))
