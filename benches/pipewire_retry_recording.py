@@ -1680,7 +1680,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         preserved = None
 
-        def connect(previous=None):
+        def connect(previous=None, *, intervening=False):
             nonlocal preserved
             def ready():
                 graph = nodes(audio)
@@ -1695,7 +1695,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if previous is not None and "lite_compare" in row and "repeat_period" in row:
                 # Both new streams exist but neither has been linked yet.
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
-                    str(row["repeat_period"]))
+                    str(256 if intervening else row["repeat_period"]))
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
             link("test-output:monitor", "ruststudio-system:input")
@@ -1747,6 +1747,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "compare-saves"
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_COMPARE_RETRY", None)
+            if row.get("retry_between"):
+                audio["RUSTSTUDIO_PRIVATE_COMPARE_RETRY"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_SLICE", None)
             if row.get("short_second"):
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_SLICE"] = "1"
@@ -1773,7 +1776,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 read_take = (partial(inspect_restarts, inspect, edited=edited) if row.get("audit_cuts")
                              else partial(inspect, on_audio=stable_tail))
             exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), read_take, portal, cli,
-                     set_period=set_period, trace=trace)
+                     set_period=set_period, trace=trace, link=link)
             if trace is not None:
                 log.seek(0)
                 trace.review(log.read(), row)

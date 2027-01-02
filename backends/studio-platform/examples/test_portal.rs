@@ -692,7 +692,8 @@ fn main() -> std::process::ExitCode {
         expected.extend(["create", "select", "start", "close"]);
         assert_eq!(*calls, expected);
     } else if retry || lite_multiple_attempts || scenario == "rate-live" {
-        let attempts = if matches!(
+        let attempts = if (scenario == "lite-repeat"
+            && env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").is_some()) || matches!(
             scenario.to_str(),
             Some(
                 "lite-retry-server-fixed-mic"

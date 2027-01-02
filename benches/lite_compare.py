@@ -459,7 +459,7 @@ def fixed_short_suggestions(text, takes, held, second_request):
         take["fixed_short_tip"] = expected
 
 
-def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None, trace=None):
+def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None, trace=None, link=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
     held = (row.get("hold_first", False), row.get("hold_second", False))
@@ -514,7 +514,24 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             time.sleep(.12)
         if not row.get("uninterrupted"):
             row["pause"] = pause_recorder(task, proc, portal, cli, 95)
-        second_graph = connect(graph[NODES[1]][1])
+        interrupted = None
+        if row.get("retry_between"):
+            second_graph = connect(graph[NODES[1]][1], intervening=True)
+            from linux_cut_relink import check_detached
+            from pipewire_retry_recording import capture_links, snapshot
+            from probe_relink import ROUTES
+
+            interrupted = first_partial(folder, wait)
+            if interrupted == first:
+                raise ValueError("interrupted recording reused the first folder")
+            time.sleep(.59)
+            initial = capture_links(json.loads(dump()), second_graph)
+            link(*ROUTES["microphone"], "-d")
+            check_detached(json.loads(dump()), second_graph, initial, ("microphone",))
+            second_graph = connect(second_graph[NODES[1]][1])
+            preserved = snapshot(interrupted)
+        else:
+            second_graph = connect(graph[NODES[1]][1])
         if row.get("short_second"):
             from capture_slice import SHORT_NS
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
@@ -550,9 +567,19 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if panic:
             raise ValueError(f"repeat failed at {panic[1]}") from None
         raise
-    second, = set(folder.iterdir())-{first}
+    second, = set(folder.iterdir())-{first, interrupted}
     log.seek(0)
     text = log.read()
+    failures = re.findall(r"^Lite intervening failure (\d+) (\d+)$", text, re.M)
+    if interrupted is not None:
+        (submitted, published), = failures
+        if snapshot(interrupted) != preserved:
+            raise ValueError("retry changed the interrupted recording")
+        row["interrupted"] = inspect(interrupted, 30, int(submitted), interrupted=True)
+        if row["interrupted"]["segments"] != int(published) or int(published) != 1:
+            raise ValueError("intervening failure publication mismatch")
+    elif failures:
+        raise ValueError("unexpected failure in a two-take comparison")
     if row.get("short_second"):
         text = slice_report(text)
     if any(held):
@@ -595,7 +622,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
-        hold_second=False, pause_held=False, short_second=False, uninterrupted=False):
+        hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 256, 512):
@@ -603,6 +630,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if retry_between:
+        if not uninterrupted or {period, repeat_period} != {128, 512} or short_second or hold_second:
+            raise ValueError("retry comparison requires distinct periods on the two successful saves")
+        row["retry_between"] = True
     if uninterrupted:
         if not short_second and (repeat_period in (None, period) and middle_period in (None, period) or pin_first):
             raise ValueError("uninterrupted comparison requires a time slice or packet duration change")

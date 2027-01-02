@@ -99,6 +99,35 @@ pub(super) fn period_pair() -> Option<bool> {
     }
 }
 
+// A failed take can leave a playable segment. It must not replace a
+// successful take in the comparison or start another recording by itself.
+fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) {
+    let control = app.recorder.control().unwrap().clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.recorder.control().is_some() {
+        assert!(Instant::now() < deadline, "expected microphone loss");
+        draw(ctx, app, None, false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(app.recorder.state(), State::Failed(_)));
+    let message = app.recorder.result.as_ref().unwrap().as_ref().unwrap_err();
+    assert!(message.contains("Microphone missing "));
+    assert!(message.contains("00002.partial.mp4"));
+    assert_ne!(app.recorder.published_folder().unwrap(), first);
+    let files = app.recorder.interrupted_files().unwrap();
+    assert_eq!(files.count.get(), 1);
+    assert_eq!(control.latest_input_packet_frames(), [Some(256); 2]);
+    println!(
+        "Lite intervening failure {} {}",
+        app.recorder.frames, files.count
+    );
+    retry::click_text(ctx, app, "Retry preview");
+    assert!(app.recorder.control().unwrap().waiting());
+    assert!(!app.recorder.repeat_pending());
+    assert_eq!(app.recorder.frames, 0);
+    assert!(app.texture.is_none());
+}
+
 pub(super) fn check(
     ctx: &egui::Context,
     app: &mut Desktop,
@@ -282,6 +311,11 @@ pub(super) fn check(
     assert_eq!(app.recorder.frames, 0);
     assert_eq!(app.recorder.published_folder(), None);
     assert!(app.recording_action().is_none());
+    let interrupted = std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").is_some();
+    if interrupted {
+        assert!(compare && !cancel && !keyboard);
+        retry_after_disconnect(ctx, app, first);
+    }
     let control = app.recorder.control().unwrap().clone();
     assert_eq!(control.audio_latency(), app.recorder.audio_latency);
     let target = if period_pair().is_some() { 123 } else { 33 };
@@ -290,7 +324,7 @@ pub(super) fn check(
     let mut stopped = false;
     while app.recorder.control().is_some() {
         assert!(Instant::now() < deadline, "repeat stalled");
-        // No F9 or manual Record action until the second take needs stopping.
+        // Only the manual retry requires F9 to start.
         let stop = !stopped && app.recorder.frames >= target;
         if stop {
             assert!(saw_preview && !cancel);
@@ -298,6 +332,11 @@ pub(super) fn check(
         }
         draw(ctx, app, stop.then_some(Key::F9), false);
         if !saw_preview && app.texture.is_some() {
+            if interrupted {
+                assert!(control.waiting());
+                assert_eq!(control.frames(), 0);
+                draw(ctx, app, Some(Key::F9), false);
+            }
             assert!(!control.waiting() && !app.recorder.repeat_pending());
             saw_preview = true;
         }
@@ -319,7 +358,12 @@ pub(super) fn check(
         fs::read_dir(&app.folder).unwrap().count(),
         usize::from(Path::new(first).parent() == Some(Path::new(&app.folder)))
             + usize::from(!cancel)
+            + usize::from(interrupted)
     );
+    if interrupted {
+        let failure = app.recorder.previous_failure.as_ref().unwrap();
+        assert!(failure.message.contains("Microphone missing "));
+    }
     if cancel {
         assert!(!saw_preview && !stopped && !app.can_repeat());
         assert_eq!(app.recorder.published_folder(), None);
