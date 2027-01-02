@@ -1,7 +1,7 @@
-name: Verify repeat packet length limits on both recordings
+name: Check repeated packet endpoints at two higher background encoder rates
 on:
   push:
-    branches: [probe/verify-repeat-lengths-1182-20270102]
+    branches: [probe/endpoint-pressure-1183-20270102]
 permissions:
   contents: read
 env:
@@ -17,23 +17,162 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Cross-check saved and interrupted reports
-        working-directory: benches
+      - name: Verify timings and loss partitions
+        shell: bash
         run: |
-          set -o pipefail
-          python3 -B -m unittest test_compact_xruns test_lite_retry_visibility test_lite_pause_retry test_lite_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Review changed Rust blocks in the reduced snapshot
-        if: always()
+          rustfmt --check --edition 2024 backends/studio-platform/examples/test_portal.rs
+          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered/runs.rs
+          cd benches
+          python3 -B -m unittest test_lite_gap_markers test_compact_audio test_compact_source test_compact_xruns test_compact_gaps test_lite_steady_edges test_recording_xrun_windows test_fixture_iterations test_fixture_callback_report test_fixture_intact_report test_fixture_intact test_fixture_gap_audit test_fixture_pause_reads test_fixture_read_labels test_fixture_playback_runs test_fixture_playback_wait test_fixture_playback test_fixture_zero_neighbors test_fixture_link_cycles test_fixture_rejoin test_fixture_native test_fixture_recovery test_fixture_silence test_fixture_repeat test_fixture_windows test_fixture_load test_fixture_admission test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        shell: bash
+        timeout-minutes: 10
         run: |
-          python3 - <<'PY'
-          import subprocess as sp,difflib,pathlib
-          for name in ("apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/control.rs","apps/desktop/src/audio_report.rs","apps/desktop/src/repeat.rs","apps/desktop/src/main.rs","apps/desktop/src/retry.rs","apps/desktop/src/audio_report/comparison.rs"):
-              before=pathlib.Path(name).read_text().splitlines()
-              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
-              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
-                  if tag=="equal":continue
-                  if any(x in "\n".join(before[max(0,i-2):j+2]) for x in ("let describe","let minimum = low","first_repeats","first rejected repeat","Lite failed {line}","Lite retry repeats","Rejected repeated starts","RepeatComparison","first_repeat","first rejected repeat","First rejected repeat","counts.left_differs","read_first","identical,")):
-                      print("::error::",name,i,repr(after[k:l])[:400])
-                      raise SystemExit(1)
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
+          sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Build recorder
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        id: capture
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              dpkg-query -W pipewire-bin
+              for rate in 15 18; do
+                slots=3
+                n=128
+                mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
+                opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
+                taskset -c "$mask" ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=854x480:rate=$rate -t 65 -an -c:v libx264 -threads 1 -preset veryfast -f null - &
+                small=$!
+                taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --compact-xruns --numbered-returns --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
+                wait "$small" || failed=1
+              done
+              exit "$failed"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          if test "$failed" -ne 0; then
+            grep -E '^(ModuleNotFoundError|ImportError|TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Check packet coverage without exporting raw clocks or media
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
+        run: |
+          python3 -B - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys,traceback
+          sys.path.insert(0,"benches")
+          with open(sys.argv[1]) as stream:
+              rows=[json.loads(s) for s in stream if s.startswith("{")]
+          for num,r in enumerate(rows,1):
+              c=r.get("capture",{})
+              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"),r.get("failure"))
+          assert len(rows)==2
+          for num,(r,n) in enumerate(zip(rows,[128,128],strict=True),1):
+              if not r.get("compact_shared") and r.get("stage")!="compact coverage": continue
+              assert r["stage"]=="compact coverage" and len(r["files"])==7 and r["profiler"]
+              assert r["gap_trace"] and not r["locks"] and not r["released_locks"]
+              assert r["player_request"]==str(n)+"/48000"
+              result=[]
+              for name in ["system","microphone"]:
+                  data=r["compact_gaps"][name]
+                  size=r["input_sizes"][name]
+                  view=r["compact_xruns"][name]
+                  phases=view["observed"]
+                  losses=[v for p in phases["loss"].values() for v in p.values()]
+                  assert sum(v["shared"] for v in losses)==r["capture"]["both"]
+                  assert sum(v["missing"] for v in losses)==r["capture"][name]
+                  assert phases["deltas"]["worker"]==view["xruns"]
+                  assert size["min_frames"]==size["max_frames"]==n
+                  pairs=view["repeat_windows"]
+                  assert pairs is not None and len(pairs)==data["repeats"]["pairs"]
+                  assert sum(data["rejection_dispatch"].values())==data["repeats"]["rejected"]
+                  result.append([view["xruns"],data["repeats"]["rejected"],len(pairs),sum(p["prior_missing"] for p in pairs),sum(p["repeated_missing"] for p in pairs),sum(p["callback"] is not None for p in pairs)])
+                  short={k:sum(x["missing"] for x in d.values()) for k,d in view["windows"].items()}
+                  remainder=data["mix"]["unmatched"]+data["mix"]["ambiguous"]
+                  assert sum(short.values())+remainder==r["capture"][name]
+                  result[-1].extend([short,remainder,phases["loss"]])
+              sched=r["capture_schedule"]
+              shared=r["compact_shared"]
+              assert sum(g["frames"] for g in shared)==r["capture"]["both"]
+              for i,name in enumerate(("system","microphone")):
+                  for wait in ("below","reached","unavailable"):
+                      assert sum(g["frames"] for g in shared if g[name]["wait"]==wait)<=result[i][6].get(wait,0)
+                  for k in ("no_gap","multiple"):
+                      assert sum(g["frames"] for g in shared if g[name]["wait"]==k)<=result[i][7]
+              assert r["compact_source"]["verified"]>0
+              from collections import Counter
+              census=Counter()
+              shapes=Counter()
+              spacing=Counter()
+              loss=Counter()
+              gap_ids=[set(),set()]
+              for pair in zip(*(r["compact_xruns"][name]["schedule_repeats"] for name in ("system","microphone")),strict=True):
+                  a,b=pair
+                  assert all(a[k]==b[k] for k in ("start","observations","flanked"))
+                  assert a["observations"]>=2
+                  for i,v in enumerate(pair):
+                      if v["relation"]=="inside":
+                          gap_ids[i].add(v["gap"])
+                          assert v["flanked"] and v.get("loss")
+                      else: assert "loss" not in v
+                  if a["flanked"]:
+                      ta,tb=a["triggers"],b["triggers"]
+                      assert all(ta[k]==tb[k] for k in ("recovery","duration","step_frames"))
+                      key=(ta["recovery"],ta["duration"],ta["step_frames"],ta["offset"],tb["offset"],ta["interval"],tb["interval"])
+                      spacing[key]+=1
+                      loss[a.get("loss"),b.get("loss"),ta["interval"],tb["interval"]]+=1
+                  shapes[a["observations"],a["flanked"],a["xruns"],b["xruns"]]+=1
+                  census[tuple((v["relation"],v.get("loss"),v.get("wait")) for v in pair)]+=1
+              for name in ("system","microphone"):
+                  view=r["compact_xruns"][name]
+                  windows={v["gap"]:v for v in view["repeat_windows"]}
+                  matches=Counter()
+                  roles={g:[] for g in windows}
+                  starts={}
+                  for v in view["schedule_repeats"]:
+                      for d in v.get("deliveries",[]):
+                          g=d["gap"]
+                          k=d["role"]
+                          assert g in windows
+                          assert v["tick_observations"]>=v["observations"]
+                          idx=d["packet"]+{"prior":2,"return":1,"rejected":0}[k]
+                          assert idx==starts.setdefault(g,idx)
+                          roles[g].append(k)
+                          tr=v.get("triggers",{})
+                          matches[k,v["relation"],v["observations"],v["tick_observations"],v["xruns"],tr.get("interval")]+=1
+                  classified=Counter()
+                  for g,x in windows.items():
+                      classified[tuple(roles[g]),x["scope"],x["rejection_tick"],x["prior_missing"],x["repeated_missing"],tuple(x.get("source",{}).get("absent") or [])]+=1
+                  print("::notice::matches",num,name,len(windows),len(starts),json.dumps(matches.most_common(12)),json.dumps(classified.most_common(12)))
+              print("::notice::census",num,sum(census.values()),list(map(len,gap_ids)),json.dumps(shapes.most_common(8)),json.dumps(census.most_common(16)))
+              print("::notice::joint",num,[sched[x] for x in ("inner_ns","cpu_ns","wait_ns","slices")],json.dumps([v[:6] for v in result]),r["compact_source"]["absent"])
           PY
