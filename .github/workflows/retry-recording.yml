@@ -1,7 +1,7 @@
-name: Reverse the three-CPU input period comparison
+name: Recheck constrained playback with the shortest period in the middle
 on:
   push:
-    branches: [probe/shorter-inputs-1053-20270102]
+    branches: [probe/middle-short-period-1054-20270102]
 permissions:
   contents: read
 env:
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for n in 512 256 128; do
+              for n in 256 128 512; do
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
                 taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
@@ -89,7 +89,7 @@ jobs:
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               tracks=r.get("cycles") or r.get("packets",{})
-              print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),r.get("worker",{}),r.get("discontinuity",{}).get("clock_step_ns"),r.get("rejection_error"),r.get("packet_error"))
+              print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),r.get("worker",{}),r.get("discontinuity",{}).get("clock_step_ns"),r.get("discontinuity",{}).get("schedule",{}).get("wait_ns"),r.get("rejection_error"),r.get("packet_error"))
               for route in ("system","microphone"):
                   trace=r.get("rejections",{}).get(route,{})
                   pairs=r.get("repeat_mix",{}).get(route,[])
@@ -98,8 +98,9 @@ jobs:
                   bounds=[len(seen),sum(x==0 for x in seen),sum(x is None for x in seen)]
                   timing=[[p["packet"],p["prior"]["missing"],p["repeat"]["missing"],gaps[p["gap"]]["wait_ns"],seen[p["gap"]]] for p in pairs[:6]]
                   print("::notice::route",num,route,tracks.get(route,{}).get("xruns"),bounds,len(trace.get("rows",[])),r.get("rejected_mix",{}).get(route),len(pairs),timing)
-          for n,r in zip((512,256,128),rows,strict=True):
+          for n,r in zip((256,128,512),rows,strict=True):
               assert r["external"].startswith("allowed=3 ")
+              assert r["stage"]=="complete" and "worker" in r
               assert r["worker"]["periods"]==[dict(frames=n,cycles=r["worker"]["cycles"])]
               assert len(r["files"])==7 and r["gap_trace"]
               assert r["stage"]=="complete" and "cycles" in r
