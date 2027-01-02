@@ -1,7 +1,7 @@
-name: Compare negotiated input periods under a fixed three-CPU workload
+name: Reverse the three-CPU input period comparison
 on:
   push:
-    branches: [probe/period-and-xrun-1052-20270102]
+    branches: [probe/shorter-inputs-1053-20270102]
 permissions:
   contents: read
 env:
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for n in 128 256 512; do
+              for n in 512 256 128; do
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
                 taskset -c "$mask" python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --player-frames $n --expect-first system $opt || failed=1
@@ -98,7 +98,7 @@ jobs:
                   bounds=[len(seen),sum(x==0 for x in seen),sum(x is None for x in seen)]
                   timing=[[p["packet"],p["prior"]["missing"],p["repeat"]["missing"],gaps[p["gap"]]["wait_ns"],seen[p["gap"]]] for p in pairs[:6]]
                   print("::notice::route",num,route,tracks.get(route,{}).get("xruns"),bounds,len(trace.get("rows",[])),r.get("rejected_mix",{}).get(route),len(pairs),timing)
-          for n,r in zip((128,256,512),rows,strict=True):
+          for n,r in zip((512,256,128),rows,strict=True):
               assert r["external"].startswith("allowed=3 ")
               assert r["worker"]["periods"]==[dict(frames=n,cycles=r["worker"]["cycles"])]
               assert len(r["files"])==7 and r["gap_trace"]
