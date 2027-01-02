@@ -1,7 +1,7 @@
-name: Verify the new recovery summary during loaded audio capture
+name: Cross-check continuous source skips and recovery under loaded playback
 on:
   push:
-    branches: [probe/verify-recovery-1016-20270102]
+    branches: [probe/verify-repeat-skips-1017-20270102]
 permissions:
   contents: read
 env:
@@ -37,8 +37,8 @@ jobs:
       - name: Install Linux development libraries
         timeout-minutes: 10
         run: |
-          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
-          sudo timeout 225 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
+          sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
       - name: Build recorder
@@ -64,8 +64,9 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for n in 128 256 128; do
-                fps=30
+              for setting in 128-30 256-30 128-25; do
+                fps=${setting#*-}
+                n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames $n --numbered-returns --paired-workers $opt || failed=1
               done
@@ -90,11 +91,11 @@ jobs:
           for num,(r,n) in enumerate(zip(rows,(128,256,128)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
-              print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("refused"),r.get("repeat_mix"))
+              print("::notice::capture",num,n,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("repeat_skips"),r.get("repeat_mix"))
               try:
                   assert "audio_server_pause" not in r and u["status"]=="observed" and not r["locks"]
                   assert len(r["files"])==7 and u["period"]==n and u["span_ns"]>55000000000
-                  assert r["extra_encoder_fps"]==30 and r["priority"]["cpu_ns"]>0
+                  assert r["extra_encoder_fps"]==(30,30,25)[num-1] and r["priority"]["cpu_ns"]>0
                   seen=r["pre_gain_labels"]
                   assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==len(r["rejections"]["system"]["rows"])
@@ -104,11 +105,14 @@ jobs:
                   recovery=r["shared_recovery"]
                   assert sum(recovery.values())*n<=c["both"]
                   checks=summarize(r)
+                  assert sum(seen["repeat_skips"]["states"].values())==len(r["repeat_mix"]["system"])
                   print("::notice::controls",num,recovery,direct,json.dumps(checks,separators=(",",":")))
                   data=audit(r)
                   for name in ("system","microphone"):
                       result=data[name]
                       assert sum(g[3] for g in result["groups"])+result["unmatched_frames"]==c[name]
+                  for name in ("system","microphone"):
+                      data[name].pop("neighbors")
                   print("::notice::frames",num,n,seen["totals"],u["samples"],u["span_ns"],data)
               except Exception as exc:
                   print("::error::take",num,type(exc).__name__,str(exc)[:120],[(f.name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-3:]])

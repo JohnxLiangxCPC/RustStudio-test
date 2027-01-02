@@ -145,6 +145,55 @@ def adjacent_jumps(runs, blocks, refused, period):
     return dict(events=events, distinct=sum(totals.values()), coverage=dict(totals))
 
 
+def repeat_skips(reads, repeats, period):
+    """Confirm a one-packet source skip immediately after a fully covered repeated position."""
+    refused = {entry["packet"]: entry for entry in reads["refused"]}
+    jumps = {event["position"]: event["step"] for event in reads["adjacent"]["events"]}
+    if len(refused) != len(reads["refused"]) or len(jumps) != len(reads["adjacent"]["events"]):
+        raise ValueError("duplicate refusal or source jump")
+    states = Counter()
+    confirmed = []
+    labels = set()
+    previous = -1
+    for pair in repeats:
+        p = pair["packet"]
+        if p <= previous or p not in refused:
+            raise ValueError("unmatched repeated delivery")
+        previous = p
+        row = refused[p]
+        parts = row["halves"] if period == 2*PACKET else [row]
+        start = row["start"]
+        if len(parts)*PACKET != period or any(h["start"] != start+i*PACKET for i, h in enumerate(parts)):
+            raise ValueError("shifted delivery label")
+        if (pair["prior"] != dict(positions=period, missing=period)
+                or pair["repeat"] != dict(positions=period, missing=0)):
+            states["partial"] += 1
+            continue
+        if any(type(v) is not int for h in parts for v in h["raw"]):
+            states["unlabelled"] += 1
+            continue
+        first = parts[0]["raw"][1]
+        if any(h["raw"] != [first+i*PACKET+d for d in (-period, 0, period)]
+               for i, h in enumerate(parts)):
+            states["other_sequence"] += 1
+            continue
+        if any(h["in_accepted"]["distinct"] or h["in_mix"]["distinct"] for h in parts):
+            states["seen_elsewhere"] += 1
+            continue
+        if (not all(h["aligned_prior"] == PACKET for h in parts)
+                or parts[-1]["around"][-1] != first+period):
+            states["other_read"] += 1
+            continue
+        if jumps.get(start+period) != period:
+            raise ValueError("missing adjacent jump after refusal")
+        states["verified"] += 1
+        confirmed.append(p)
+        labels.update(range(first, first+period))
+    if len(labels) > reads["adjacent"]["coverage"].get("refused", 0):
+        raise ValueError("repeated skips exceed distinct refused source labels")
+    return dict(states=dict(states), packets=confirmed, distinct=len(labels))
+
+
 def capture(text, take, *, period=PACKET):
     runs = parse(text, RATE*60, take["source_blocks"]["mix"])
     counts = Counter()
@@ -156,6 +205,8 @@ def capture(text, take, *, period=PACKET):
     checks = compare(runs, blocks, take["rejections"]["system"], width=period)
     jumps = adjacent_jumps(runs, blocks, {r["packet"] for r in checks}, period)
     result = dict(runs=len(runs), totals=dict(counts), refused=checks, adjacent=jumps)
+    if "repeat_mix" in take:
+        result["repeat_skips"] = repeat_skips(result, take["repeat_mix"]["system"], period)
     if "audio_server_pause" in take:
         result["pause"] = pause_reads(runs, take["audio_server_pause"], checks)
     return result

@@ -27,6 +27,45 @@ class Reads(unittest.TestCase):
         self.assertEqual(row["in_mix"], dict(distinct=0, occurrences=0))
         self.assertEqual(row["in_accepted"], dict(distinct=0, occurrences=0))
 
+    def test_repeat_skip_after_a_confirmed_hole_at_both_widths(self):
+        from fixture_read_labels import repeat_skips
+        for period in (128, 256):
+            ratio = period//128
+            start = 101864
+            first = 127104
+            refusal = trace(start)
+            refusal["rows"][0]["frames"] = period
+            pair = dict(packet=1, prior=dict(positions=period, missing=period),
+                        repeat=dict(positions=period, missing=0))
+            take = dict(source_blocks=dict(mix=[dict(start=start-period, end=start,
+                                                    before=first-period-1, after=first-period)],
+                                          runs=[[period, 3*ratio, first-period]]),
+                        input_sizes=dict(system=dict(packets=3)), capture=dict(system=period),
+                        repeat_mix=dict(system=[pair]), rejections=dict(system=refusal))
+            text = log((start-period, first-start), (period, "missing"), (period, first-period),
+                       (2880000-start-period, first+period))
+            reads = capture(text, take, period=period)
+            self.assertEqual(reads["repeat_skips"], dict(states=dict(verified=1), packets=[1], distinct=period))
+            self.assertEqual(reads["adjacent"]["events"], [dict(position=start+period, step=period)])
+            with self.assertRaises(ValueError):
+                repeat_skips(reads, [pair, pair], period)
+            reads["adjacent"]["coverage"]["refused"] = period-1
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                repeat_skips(reads, [pair], period)
+            reads["adjacent"]["events"].clear()
+            with self.assertRaisesRegex(ValueError, "adjacent"):
+                repeat_skips(reads, [pair], period)
+
+    def test_repeat_skip_needs_original_labels_and_unique_content(self):
+        from fixture_read_labels import repeat_skips
+        pair = dict(packet=1, prior=dict(positions=128, missing=128), repeat=dict(positions=128, missing=0))
+        for blocks, result in (([0, "unknown", 256], "unlabelled"), ([0, 0, 256], "other_sequence"),
+                               ([0, 128, 256, 128], "seen_elsewhere"), ([0, 128, 256], "other_read")):
+            runs = [(0, 128, 0), (128, 256, "zero")]
+            reads = dict(refused=compare(runs, blocks, trace()), adjacent=dict(events=[], coverage={}))
+            data = repeat_skips(reads, [pair], 128)
+            self.assertEqual(data, dict(states={result: 1}, packets=[], distinct=0))
+
     def test_no_inference_across_unreadable_runs(self):
         from fixture_read_labels import adjacent_jumps
         for kind in ("zero", "missing", "unknown"):
