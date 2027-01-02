@@ -78,6 +78,38 @@ impl Transfer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ClockSample {
+    first: u64,
+    graph: super::GraphTime,
+    queue: super::QueueSnapshot,
+}
+
+impl ClockSample {
+    fn write_queue(out: &mut impl Write, sample: Option<Self>) -> io::Result<()> {
+        match sample {
+            Some(s) => write!(out, "{}", s.queue),
+            None => write!(out, "unavailable"),
+        }
+    }
+
+    fn write_step(out: &mut impl Write, pair: &[Option<Self>]) -> io::Result<()> {
+        let [Some(a), Some(b)] = pair else {
+            return write!(out, "unavailable");
+        };
+        write!(
+            out,
+            "{}/{}/",
+            i128::from(b.first) - i128::from(a.first),
+            i128::from(b.graph.cycle) - i128::from(a.graph.cycle)
+        )?;
+        match b.graph.advance(a.graph) {
+            Some(step) => write!(out, "{step}"),
+            None => write!(out, "unavailable"),
+        }
+    }
+}
+
 struct Rejection {
     packet: u64,
     first: u64,
@@ -86,13 +118,15 @@ struct Rejection {
     prior: Option<(u64, u64, u64)>,
     dispatch: Option<DispatchTiming>,
     transfers: [Option<Transfer>; 2],
+    clocks: [Option<ClockSample>; 3],
     reasons: GapReasons,
     empty: EmptySpan,
 }
 
 #[derive(Default)]
 pub(super) struct Trace {
-    previous: Option<(u64, u64, u64, u64)>,
+    previous: Option<(u64, ClockSample, u64)>,
+    earlier: Option<ClockSample>,
     pending: Option<(u64, Option<DispatchTiming>, Option<Transfer>)>,
     last_transfer: Option<Transfer>,
     rows: Vec<Rejection>,
@@ -126,10 +160,18 @@ impl Trace {
     pub(super) fn observe(&mut self, packet: u64, accepted: bool, edge: &Boundary) {
         let pending = self.pending.take().filter(|p| p.0 == packet);
         let cycle = edge.graph.cycle;
+        let sample = ClockSample {
+            first: edge.first,
+            graph: edge.graph,
+            queue: edge.native.queue,
+        };
         let previous = self
             .previous
-            .replace((packet, edge.first, cycle, edge.frames));
-        let adjacent = previous.is_some_and(|p| packet.checked_sub(1) == Some(p.0));
+            .replace((packet, sample, edge.frames))
+            .filter(|p| packet.checked_sub(1) == Some(p.0));
+        let adjacent = previous.is_some();
+        let earlier = self.earlier.filter(|_| adjacent);
+        self.earlier = previous.map(|p| p.1);
         let current = pending.and_then(|p| p.2).filter(|_| adjacent);
         let before = self.last_transfer.filter(|_| adjacent);
         self.last_transfer = current;
@@ -141,9 +183,7 @@ impl Trace {
             self.omitted_frames += u128::from(edge.frames);
             return;
         }
-        let prior = previous
-            .filter(|_| adjacent)
-            .map(|(_, first, tick, frames)| (first, tick, frames));
+        let prior = previous.map(|(_, p, frames)| (p.first, p.graph.cycle, frames));
         self.rows.push(Rejection {
             packet,
             first: edge.first,
@@ -152,6 +192,7 @@ impl Trace {
             prior,
             dispatch: pending.and_then(|p| p.1).filter(|_| adjacent),
             transfers: [before, current],
+            clocks: [earlier, self.earlier, Some(sample)],
             reasons: edge.native.reasons,
             empty: edge.native.empty_span,
         });
@@ -344,6 +385,17 @@ impl Trace {
             write!(out, ", current ")?;
             Transfer::write(out, row.transfers[1])?;
             writeln!(out)?;
+            write!(out, "{name} rejection queues: packet {}", row.packet)?;
+            for sample in row.clocks {
+                write!(out, ", ")?;
+                ClockSample::write_queue(out, sample)?;
+            }
+            write!(out, ", steps start/graph/stream")?;
+            for pair in row.clocks.windows(2) {
+                write!(out, " ")?;
+                ClockSample::write_step(out, pair)?;
+            }
+            writeln!(out)?;
         }
         Ok(())
     }
@@ -432,6 +484,37 @@ mod tests {
                 "packet 2 starts -64 for 128 frames, cycle 628, steps start -32 cycle 128"
             )
         );
+    }
+
+    #[test]
+    fn rejection_queues_follow_delivery_across_rate_changes_and_skipped_indices() {
+        let mut trace = Trace::enabled();
+        let mut edge = Stats::test_boundary(clock(512), 128, 128);
+        edge.native.queue.available = 2;
+        trace.observe(0, true, &edge);
+        edge.first += 256;
+        edge.graph = clock(768);
+        edge.graph.ticks = 640;
+        edge.native.queue.depth.queued_buffers = 1;
+        edge.native.queue.depth.queued_size = 128;
+        trace.observe(1, true, &edge);
+        edge.graph.cycle -= 1;
+        edge.native.queue.depth.buffered_frames = 4;
+        trace.observe(2, false, &edge);
+        edge.graph.rate = (1, 44100);
+        trace.observe(3, false, &edge);
+        trace.observe(5, false, &edge);
+        trace.observe(6, false, &edge);
+        let mut out = Vec::new();
+        trace.write(&mut out, "mic", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(concat!(
+            "mic rejection queues: packet 2, 2/0/0/0, 2/1/128/0, 2/1/128/4, ",
+            "steps start/graph/stream 256/256/128 0/-1/0"
+        )));
+        assert!(text.contains("steps start/graph/stream 0/-1/0 0/0/unavailable"));
+        assert!(text.contains("packet 5, unavailable, unavailable, 2/1/128/4"));
+        assert!(text.contains("packet 6, unavailable, 2/1/128/4, 2/1/128/4"));
     }
 
     #[test]

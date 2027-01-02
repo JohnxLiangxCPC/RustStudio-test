@@ -1,7 +1,7 @@
-name: Build and test all Linux features with timing review and retry previews
+name: Check rejection queue and stream clock windows
 on:
   push:
-    branches: [probe/locked-transfer-checks-1203-20270102]
+    branches: [probe/queue-clock-1204-20270102]
 permissions:
   contents: read
 env:
