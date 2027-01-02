@@ -1,7 +1,7 @@
-name: Cross-check pre-gain readout and decoded channels at each zero return
+name: Check first zero clock decisions under repeated timestamps
 on:
   push:
-    branches: [probe/gap-readout-1138-20270102]
+    branches: [probe/first-clock-1139-20270102]
 permissions:
   contents: read
 env:
@@ -44,7 +44,7 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-      - name: Skip two deliveries in a temporary test build
+      - name: Shift two packet starts in a temporary test build
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -58,7 +58,9 @@ jobs:
                       if i == 0 && *PROBE.get_or_init(|| std::env::var_os("MARKED_RETURN_TEST").is_some()) {
                           use studio_platform::linux::audio::{GapReasons,EmptySpan};
                           let ordinal = COUNTS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                          if matches!(ordinal, 1000 | 3000) {return;}
+                          if matches!(ordinal, 1001 | 3001) {
+                              packet.first_sample += 128;
+                          }
                           if matches!(ordinal, 1001 | 3001) {
                               packet.discontinuity = true;
                               packet.reasons = GapReasons::EMPTY_SIZED;
@@ -93,8 +95,12 @@ jobs:
                               report["first_read"]=list(parsed.get("first_empty_zero_read",{}).values())
                               if found: assert sum(report["first_read"])==128
                               report["first_checked"]=False
+                              verdict=re.findall(r"^system zero return clock: (accepted|rejected)$",packet_text,re.M)
+                              assert len(verdict)==int(found>0)
+                              report["first_clock"]=verdict
                               if zero & flagged:
                                   key=min(zero & flagged)
+                                  assert verdict==["rejected" if key in tracks["system"]["rejected"] else "accepted"]
                                   from compact_audio import retained
                                   run=retained(packet_text,tracks["system"]).get(key)
                                   if run and run["count"]==1:
@@ -198,6 +204,7 @@ jobs:
                       assert sum(v[key] for row in phases["endpoint_change"].values() for v in row.values())==target
                   if name=="system" and num==2:
                       print("reject",data["repeats"],data["rejection_dispatch"])
+                      assert data["repeats"]["rejected"]>=2 and data["repeats"]["pairs"]>=2
                   pairs=view["repeat_windows"]
                   obs[name]=dict(cycles=view["cycles"],xruns=view["xruns"],rejected=data["repeats"]["rejected"],pairs=len(pairs),
                                  sample=[[p["gap"],p["scope"],p["during"],p["following"],p["alignment"],p["intact"],p["dispatch"]["wait_ns"],p["prior_missing"],p["repeated_missing"],p.get("source",{}).get("order")] for p in pairs[:2]])
@@ -239,6 +246,7 @@ jobs:
                   print("windows",num,json.dumps([[v[k] for k in keys] for v in windows],separators=(",",":")))
                   print("::notice::xrun",num,[[v["xruns"],len(v["repeat_windows"])] for v in r["compact_xruns"].values()])
                   reject=r["compact_xruns"]["system"]["repeat_windows"]
+                  if num==2: assert any(v["successor"]=="rejected" and v["packets"]==1 and any(pair["gap"]==v["gap"] and pair["route"]==v["route"] and pair["during"]==v["during"] and pair["following"]==v["following"] for pair in reject) for v in windows)
                   for name,view in r["compact_xruns"].items():
                       for v in view["repeat_windows"]+(view["zero_windows"] or []):
                           assert (v["route"] is not None)==(v["scope"]=="matched")
@@ -261,46 +269,18 @@ jobs:
                               [*cb["from_cycle_ns"],cb["after_first_ns"],cb["to_dequeue_ns"],cb["period"]] if cb else None]
                   events={key:[callback_event(row) for row in items] for key,items in
                           [("zero",windows),("refusal",reject),("mic",r["compact_xruns"]["microphone"]["repeat_windows"])]}
-                  print("callback",num,json.dumps(events,separators=(",",":")))
+                  if num==2:
+                      assert any(p["callback"] and p["gap"]<64 for p in reject)
+                      assert any(v["successor"]=="rejected" and v["callback"] and any(p["callback"]==v["callback"] and p["gap"]==v["gap"] for p in reject) for v in windows)
+                  print("::notice::clock",num,r["first_clock"],r["checked_returns"],r["first_read"],r["first_checked"])
                   audio=r["compact_audio"]
                   if num==2:
                       assert audio["sized"]["pre_gain"]["both"]>=128
-                      assert any(z["empty"]=="sized" and z["following"]=="verified" and z["position"]=="exact" for z in zeros)
+                      assert any(z["empty"]=="sized" and z["following"]=="rejected" and z["position"]=="exact" for z in zeros)
                   assert sum(g["returns"] for g in audio.values())==sum(e["returns"] for e in zeros)
                   for group in audio.values():
                       assert group["returns"]==sum(group["status"].values())
                       assert bool(group["levels"])==bool(group["status"].get("compared"))
-                  from collections import Counter
-                  summary={}
-                  for kind,group in audio.items():
-                      by_kind=[v["audio"] for v in windows if v["empty"]==kind]
-                      assert dict(Counter(a["status"] for a in by_kind))==group["status"]
-                      for key,count in group["pre_gain"].items():
-                          assert count==sum(a["pre_gain"][key] for a in by_kind if a["pre_gain"])
-                      for key,ends in group["levels"].items():
-                          values=[a["levels"][key] for a in by_kind if a["status"]=="compared"]
-                          assert [min(values),max(values)]==ends
-                  for row in windows:
-                      cb=row["callback"] or {}
-                      bounds=row["capture_bounds"] or {}
-                      level=bounds.get("capture")
-                      a=row["audio"]
-                      assert ("levels" in a)==(a["status"]=="compared")
-                      assert (a["pre_gain"] is None)==(a["status"]=="untraced")
-                      key=str((level,row["wait"],cb.get("period"),a["status"]))
-                      bucket=summary.setdefault(key,[0,0,0,0,0,0,0])
-                      read=a["pre_gain"] or {}
-                      bucket[0]+=1
-                      bucket[1]+=row["missing"]
-                      bucket[2]+=read.get("both",0)
-                      bucket[3]+=read.get("missing",0)
-                      bucket[4]+=read.get("unchecked",0)
-                      if "levels" in a:
-                          bucket[5]=max(bucket[5],max(a["levels"]["system_during_"+s] for s in ("left","right")))
-                          vals=[a["levels"]["system_after_"+s] for s in ("left","right")]
-                          bucket[6]=min(vals+[bucket[6]]) if bucket[6] else min(vals)
-                  if num==2: assert any(v["callback"] and v["audio"]["status"]=="compared" for v in windows)
-                  print("::notice::observed",num,json.dumps(summary,separators=(",",":")))
                   print("audio",num,json.dumps(audio,separators=(",",":")))
                   assert sum(e["packets"] for e in zeros)<=source["unverified"].get("both_zero",0)
                   assert all(e["returns"]<=e["packets"] and 1<=e["longest"]<=e["packets"] for e in zeros)

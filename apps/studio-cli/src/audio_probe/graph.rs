@@ -583,6 +583,7 @@ struct ControlPair {
 }
 
 struct FirstZero {
+    accepted: Option<bool>,
     next: u64,
     end: u64,
     read: crate::ZeroReturnRead,
@@ -782,6 +783,7 @@ impl Stats {
             empty_zero_returns: self.empty_zero_returns,
             empty_zero_return_frames: self.empty_zero_return_frames,
             first_empty_zero_read: self.first_zero.as_ref().map(|v| v.read),
+            first_empty_zero_accepted: self.first_zero.as_ref().and_then(|v| v.accepted),
             pause_gap_frames: self.pause_gap_frames,
             pause_empty_marked: self.pause_empty_marked,
             pause_empty_positioned: self.pause_empty_positioned,
@@ -1179,6 +1181,7 @@ impl Stats {
             self.empty_zero_returns += 1;
             self.empty_zero_return_frames += samples.len() as u128;
             self.first_zero.get_or_insert_with(|| FirstZero {
+                accepted: None,
                 next: first.max(consumed),
                 end: first.saturating_add(samples.len() as u64),
                 read: crate::ZeroReturnRead {
@@ -1186,6 +1189,14 @@ impl Stats {
                     ..Default::default()
                 },
             });
+        }
+    }
+
+    // Each delivery is observed and pushed synchronously on this input.
+    // Latch its result before a repeated timestamp can be rejected.
+    pub(super) fn note_return_clock(&mut self, accepted: bool) {
+        if let Some(window) = &mut self.first_zero {
+            window.accepted.get_or_insert(accepted);
         }
     }
 
@@ -1963,6 +1974,10 @@ impl Stats {
                 self.empty_zero_returns, self.empty_marked, self.empty_zero_return_frames
             )?;
             if let Some(window) = &self.first_zero {
+                if let Some(accepted) = window.accepted {
+                    let outcome = if accepted { "accepted" } else { "rejected" };
+                    writeln!(out, "{name} zero return clock: {outcome}")?;
+                }
                 let read = window.read;
                 writeln!(
                     out,
@@ -3015,6 +3030,27 @@ mod tests {
                 "Shared mix gap: 1 starts 100 for 860 frames"
             )
         );
+    }
+
+    #[test]
+    fn first_zero_return_keeps_its_own_clock_result() {
+        for (traced, accepted) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            stats.observe(time(0, 0), 0, 128);
+            stats.note_return_clock(!accepted);
+            assert_eq!(stats.snapshot().first_empty_zero_accepted, None);
+            for (first, result) in [(416, accepted), (800, !accepted)] {
+                let mut edge = Stats::test_boundary(time(first, first * 2), first, 128);
+                edge.native.reasons = GapReasons::EMPTY_SIZED;
+                stats.observe_samples(edge, &[[0.0; 2]; 128], 960);
+                stats.note_return_clock(result);
+                stats.note_return_clock(!result);
+                assert_eq!(stats.snapshot().first_empty_zero_accepted, Some(accepted));
+            }
+        }
     }
 
     #[test]

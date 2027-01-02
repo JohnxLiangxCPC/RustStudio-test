@@ -200,6 +200,8 @@ pub struct GraphGaps {
     /// Sum of those delivered packet lengths, excluding the gap itself.
     pub empty_zero_return_frames: u128,
     pub first_empty_zero_read: Option<ZeroReturnRead>,
+    /// Clock result for that raw delivery only, independent of read coverage.
+    pub first_empty_zero_accepted: Option<bool>,
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.
     /// A pause need not account for the entire gap or survive mixing.
     pub pause_gap_frames: u128,

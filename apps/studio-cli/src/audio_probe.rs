@@ -1045,6 +1045,7 @@ impl EndpointStats {
             // describe different PCM, and never extends the original gap.
             let same_size = previous_packet.filter(|&(_, n, _)| n == length);
             let dispatch = &mut self.dispatch;
+            dispatch.graph.note_return_clock(reading.is_some());
             let repeat = dispatch.returned_after_gap
                 && reading.is_none()
                 && !discontinuity
@@ -3398,6 +3399,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
             empty_zero_returns: 0,
             empty_zero_return_frames: 0,
             first_empty_zero_read: None,
+            first_empty_zero_accepted: None,
             pause_gap_frames: 0,
             pause_empty_marked: 0,
             pause_empty_positioned: 0,

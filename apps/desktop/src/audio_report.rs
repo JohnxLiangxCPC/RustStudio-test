@@ -1341,6 +1341,14 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                         read.zero, read.signal, read.missing, read.unchecked
                     )
                     .unwrap();
+                    if let Some(accepted) = graph.first_empty_zero_accepted {
+                        let verdict = if accepted { "accepted" } else { "rejected" };
+                        write!(
+                            report,
+                            "\nFirst all-zero return clock  ·  {name}  ·  {verdict}"
+                        )
+                        .unwrap();
+                    }
                 }
             }
             let count = graph.unmarked;
@@ -1763,7 +1771,7 @@ mod tests {
     #[test]
     fn empty_zero_returns_describe_raw_deliveries_on_the_named_input() {
         use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
-        let report = |marked, zeros, frames| {
+        let render = |marked, zeros, frames, accepted| {
             let input = InputDiagnostics {
                 timing: Some(InputTiming {
                     gaps: 3,
@@ -1772,6 +1780,7 @@ mod tests {
                         empty_marked: marked,
                         empty_zero_returns: zeros,
                         empty_zero_return_frames: frames,
+                        first_empty_zero_accepted: accepted,
                         first_empty_zero_read: Some(studio_recorder::ZeroReturnRead {
                             zero: 80,
                             signal: 16,
@@ -1788,6 +1797,12 @@ mod tests {
             append_timing(&mut text, "Microphone", &input);
             text
         };
+        let report = |marked, zeros, frames| render(marked, zeros, frames, Some(true));
+        let clock = "First all-zero return clock  ·  Microphone  ·  ";
+        assert!(report(2, 1, 128).contains(&format!("{clock}accepted")));
+        assert!(render(2, 1, 128, Some(false)).contains(&format!("{clock}rejected")));
+        assert!(!render(2, 1, 128, None).contains(clock));
+        assert!(!report(2, 1, 127).contains(clock));
         let text = report(2, 1, 128);
         assert!(text.contains("Microphone"));
         assert!(text.contains("First packet entirely zero after 1 of 2 EMPTY-marked gaps"));
