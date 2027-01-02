@@ -162,9 +162,15 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, help="locked capture with complete repeated clock evidence")
+    parser.add_argument("--pause", action="store_true", help="audit a saved server pause and AAC recovery")
     args = parser.parse_args()
     try:
-        result = summarize(json.loads(args.file.read_text()))
+        take = json.loads(args.file.read_text())
+        if args.pause:
+            from fixture_recovery import recovery
+            result = dict(stage=take["stage"], coverage=pause_coverage(take), recovery=recovery(take))
+        else:
+            result = summarize(take)
     except (KeyError, AttributeError, ValueError, IndexError, TypeError, OSError):
         parser.error("invalid or incomplete labelled repeat evidence")
     print(json.dumps(result, indent=2))
