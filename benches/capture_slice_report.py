@@ -30,12 +30,16 @@ def counter_schedule(take, *, packet_clocks):
 
 
 def packet_schedule(take):
+    if take["capture_slice"]["mode"] not in ("native", "inherited"):
+        raise ValueError("packet clocks need a stable startup slice")
+    return _packet_waits(take)
+
+
+def _packet_waits(take):
     """Charge a shared interval once and retain gaps outside either clock test."""
     from full_hd_empty_returns import recorder_clocks, waited_period
     from full_hd_wake import recorder_peer_returns
 
-    if take["capture_slice"]["mode"] not in ("native", "inherited"):
-        raise ValueError("packet clocks need a stable startup slice")
     schedule = counter_schedule(take, packet_clocks=True)
     pairs = recorder_clocks(take)
     double = pairs["double_clocks"]
@@ -167,6 +171,11 @@ def recording_conditions(take, *, player_trial=False):
     if (type(base) is not int or base <= SHORT_NS or type(config.get("active_ns")) is not int
             or config["active_ns"] != (base if mode == "inherited" else EXTERNAL_NS.get(mode, SHORT_NS))):
         raise ValueError("unverified capture time slice")
+    settings, totals = _loaded_recording(take, 128, player_trial=player_trial)
+    return mode, (base, *settings), totals
+
+
+def _loaded_recording(take, frames, *, player_trial=False):
     cgroup = take["cgroup"]
     quota = cgroup["quota_us"]
     period = cgroup.get("period_us")
@@ -189,13 +198,13 @@ def recording_conditions(take, *, player_trial=False):
             or int(load[3]) != priority["cpu_ns"]//1000 or priority["cpu_ns"] <= 0
             or take.get("temporary_player") is not None):
         raise ValueError("unmatched encoder or sampler load")
-    if (take["first_input"] != "system" or take["quantum"] is not None or take["player_frames"] != 128
-            or take["player_request"] != "128/48000"
+    if (take["first_input"] != "system" or take["quantum"] is not None or take["player_frames"] != frames
+            or take["player_request"] != f"{frames}/48000"
             or take["requests"] != {"ruststudio-system": "960/48000", "ruststudio-mic": "960/48000"}):
         raise ValueError("unmatched audio settings")
     for name in ("system", "microphone"):
         sizes = take["input_sizes"][name]
-        if sizes["min_frames"] != 128 or sizes["max_frames"] != 128 or sizes["size_changes"]:
+        if sizes["min_frames"] != frames or sizes["max_frames"] != frames or sizes["size_changes"]:
             raise ValueError("inconsistent observed packets")
     audio = take["capture"]
     if audio["frames"] != 1800 or [s["video_packets"] for s in take["files"]] != [300]*6+[1]:
@@ -207,7 +216,35 @@ def recording_conditions(take, *, player_trial=False):
                   load_frames=priority["frames"], over_budget=audio["encoder"]["over_budget"],
                   drops=audio["drops"], late_slots=audio["late_slots"], repeats=audio["repeats"])
     check_counts(totals)
-    return mode, (base, int(load[1]), quota, period, "driver_deadlines" in take), totals
+    return (int(load[1]), quota, period, "driver_deadlines" in take), totals
+
+
+def compare_player_locks(takes):
+    """Compare observed waits in four distinct player and lock combinations."""
+    from worker_trace_pair import NODES
+
+    rows = []
+    settings = set()
+    cells = set()
+    for take in takes:
+        frames = take["player_frames"]
+        owners = take["locks"]
+        if (type(frames) is not int or frames not in (128, 256, 512)
+                or owners not in ([], sorted(NODES)) or take["released_locks"] != []
+                or "capture_slice" in take or "driver_deadlines" in take
+                or any("leading" in segment for segment in take["files"])):
+            raise ValueError("expected a released single-player lock trial with plain AAC")
+        condition, totals = _loaded_recording(take, frames)
+        settings.add(condition)
+        cells.add((frames, bool(owners)))
+        waits = _packet_waits(take)
+        check_counts(waits)
+        rows.append(dict(frames=frames, locked=bool(owners), **totals, **waits))
+    if len(settings) != 1:
+        raise ValueError("CPU allocation changed between recordings")
+    if len(rows) != 4 or len(cells) != 4 or len({n for n, _ in cells}) != 2:
+        raise ValueError("need two playback periods each with and without the lock")
+    return rows
 
 
 def check_counts(values):
@@ -264,10 +301,14 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--ordinary", action="store_true", help="require two counter reads without graph tracing")
     modes.add_argument("--packet-clocks-only", action="store_true", help="compare recorder clocks without profiling")
+    modes.add_argument("--player-locks", action="store_true", help="compare two periods with and without locking")
     args = parser.parse_args()
     try:
         data = json.loads(args.report.read_bytes())
-        print(json.dumps(compare(data["takes"], ordinary=args.ordinary, packet_clocks=args.packet_clocks_only),
-                         indent=2))
+        if args.player_locks:
+            result = compare_player_locks(data["takes"])
+        else:
+            result = compare(data["takes"], ordinary=args.ordinary, packet_clocks=args.packet_clocks_only)
+        print(json.dumps(result, indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))

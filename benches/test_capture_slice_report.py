@@ -174,6 +174,32 @@ class SliceSummary(TestCase):
             row["packet_clocks"].update(matched=0, unverified=size)
             self.assertEqual(packet_schedule(row)["single_unverified"], size)
 
+    def test_player_locks_compare_a_complete_matrix_with_no_slice_override(self):
+        from capture_slice_report import compare_player_locks
+        from worker_trace_pair import NODES
+        rows = self.packet_rows()
+        for i, row in enumerate(rows):
+            del row["capture_slice"]
+            period = 256 if i % 2 else 128
+            row.update(locks=sorted(NODES) if i in (1, 2) else [], released_locks=[],
+                       player_frames=period, player_request=f"{period}/48000")
+            for sizes in row["input_sizes"].values():
+                sizes.update(min_frames=period, max_frames=period)
+        result = compare_player_locks(rows)
+        self.assertEqual(result[0]["single_wait_one"], 128)
+        self.assertEqual(result[1]["missing"], 0)
+        self.assertTrue(result[2]["locked"])
+        self.assertEqual(compare_player_locks(rows[::-1]), result[::-1])
+        self.assertNotIn("system_xruns", result[0])
+        for bad in (dict(locks=[NODES[0]]), dict(locks=sorted(NODES)), dict(released_locks=[NODES[1]]),
+                    dict(player_request="256/48000"), dict(capture_slice={}), dict(cgroup=dict(
+                        quota_us=400000, period_us=100000)), dict(files=[dict(leading=0)]),
+                    dict(input_sizes=rows[1]["input_sizes"]), dict(profiler=True)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                compare_player_locks([rows[0] | bad, *rows[1:]])
+        with self.assertRaisesRegex(ValueError, "two playback periods"):
+            compare_player_locks(rows[:-1])
+
     def test_packet_slice_separates_partial_and_double_gaps(self):
         from test_full_hd_empty_returns import recorder_pair
         rows = self.packet_rows()
