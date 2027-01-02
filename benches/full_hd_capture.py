@@ -687,7 +687,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
                    logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
                    temporary_player=temporary_player, phase_points=phase_points, release=release,
-                   player_frames=player_frames,
+                   player_frames=player_frames, rejoin_target=stamps["target"] if rejoin_check else None,
                    initial=initial, paired=paired, encoder_rows=activity_rows,
                    driver_log=root / "audio.log" if trace_driver_timers else None)
         except (ProfileBreak, DriverTickBreak):
@@ -807,7 +807,8 @@ def retain_rejections(report, text, records=None, points=None):
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
-           release=None, initial=None, paired=None, driver_log=None, player_frames=None, encoder_rows=None):
+           release=None, initial=None, paired=None, driver_log=None, player_frames=None, encoder_rows=None,
+           rejoin_target=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -816,6 +817,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from node_wakeups import collect
             report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph, with_states=True)
         records = json.load(raw)
+        if rejoin_target is not None:
+            from fixture_link_cycles import capture as link_cycles
+            report["rejoin"]["cycles"] = link_cycles(records, graph, text, rejoin_target, paired["timeline"])
         numbered = report.get("numbered_returns", {})
         if "channels" in numbered:
             from numbered_zero_reads import capture as zero_reads
