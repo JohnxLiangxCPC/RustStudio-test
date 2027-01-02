@@ -3,7 +3,7 @@ from collections import Counter
 
 from fixture_cadence import PACKET
 from fixture_load import contrast
-from lite_paired_schedule import wait_pair
+from fixture_playback_runs import measure, runs
 from numbered_route import ROLES
 from pipewire_cycles import ticks
 
@@ -41,13 +41,7 @@ def compare(worker, inner, timeline):
             reason = "adjacent"
         else:
             reason = "isolated"
-            periods = []
-            for j in (i-1, i, i+1):
-                a, b = inner[j-1][0], inner[j][0]
-                bounds = timeline.bounds(a, a, b, b)
-                periods.append(dict(pair=wait_pair(bounds, PACKET), **{
-                    k: [bounds[s][k][1] if bounds[s] else None for s in ("inner", "outer")]
-                    for k in ("server", "capture")}))
+            periods = [measure(timeline, inner, j-1, j) for j in (i-1, i, i+1)]
             event["periods"] = periods
             before, center, after = periods
             event["wait_change"] = {k: contrast(center[k], before[k], after[k])
@@ -58,3 +52,4 @@ def compare(worker, inner, timeline):
     if sum(result.values()) != worker["xruns"]["playback"]:
         raise ValueError("unclassified playback increases")
     worker["playback"]["controls"] = dict(result)
+    worker["playback"]["runs"] = runs(worker, inner, timeline)
