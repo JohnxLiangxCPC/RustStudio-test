@@ -98,12 +98,33 @@ pub struct InputTiming {
     pub dequeue: Option<DequeueTiming>,
 }
 
+/// Stereo positions at the first rejected repeat after a one-packet gap.
+/// The comparison uses unread, clock-corrected audio at rejection time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatComparison {
+    pub equal: u64,
+    pub different: u64,
+    pub unavailable: u64,
+}
+
+impl std::fmt::Display for RepeatComparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} identical, {} different, {} unavailable stereo frames",
+            self.equal, self.different, self.unavailable
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DequeueTiming {
     pub packets: u64,
     /// An unmarked packet rejected immediately after an accepted one-packet
     /// jump, repeating the return's start and size. No PCM equality implied.
     pub rejected_repeat_after_gap: u64,
+    /// Compared against the buffer once per input timeline, independent of tracing.
+    pub first_repeat: Option<RepeatComparison>,
     /// Adjacent dequeue intervals exceeding the previous packet by over 2 ms.
     pub late: u64,
     pub late_with_gap: u64,

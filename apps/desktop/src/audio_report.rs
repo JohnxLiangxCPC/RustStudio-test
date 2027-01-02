@@ -1732,6 +1732,13 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     t.rejected_repeat_after_gap
                 )
                 .unwrap();
+                if let Some(first) = t.first_repeat {
+                    write!(
+                        report,
+                        "\nFirst rejected repeat  ·  {name}  ·  Compared with buffered audio at rejection  ·  {first}"
+                    )
+                    .unwrap();
+                }
             }
             write!(
                 report,
@@ -3071,6 +3078,11 @@ mod tests {
                 dequeue: Some(DequeueTiming {
                     packets: 3,
                     rejected_repeat_after_gap: count,
+                    first_repeat: Some(studio_recorder::RepeatComparison {
+                        equal: 32,
+                        different: 80,
+                        unavailable: 16,
+                    }),
                     ..Default::default()
                 }),
             }),
@@ -3082,6 +3094,9 @@ mod tests {
         assert_eq!(report.matches("Rejected repeated starts").count(), 1);
         assert!(report.contains("Rejected repeated starts  ·  Microphone  ·  1 immediately"));
         assert!(report.contains("Counted separately from missing audio."));
+        assert_eq!(report.matches("First rejected repeat").count(), 1);
+        assert!(report.contains("First rejected repeat  ·  Microphone"));
+        assert!(report.contains("32 identical, 80 different, 16 unavailable stereo frames"));
     }
 
     #[test]
@@ -3104,6 +3119,7 @@ mod tests {
                     backlog_packets: 2,
                     peak_buffers: 1,
                     rejected_repeat_after_gap: 0,
+                    first_repeat: None,
                 }),
                 graph: Some(GraphGaps {
                     driver_matches: 2,

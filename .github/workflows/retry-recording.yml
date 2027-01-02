@@ -1,22 +1,32 @@
-name: Check late audio losses after copying the live preview
+name: Check the first rejected repeat in ordinary and traced Linux capture
 on:
   push:
-    branches: [probe/preview-tail-1163-20270102]
+    branches: [probe/first-repeat-1164-20270102]
 permissions:
   contents: read
 env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  lite:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check raw and accepted trace reconstruction
+        run: |
+          set -o pipefail
+          cd benches
+          python3 -B -m unittest test_audio_device_review test_recording_xrun_windows test_lite_pause_retry test_lite_steady test_compact_audio test_compact_source test_lite_gap_markers test_numbered_channels test_lite_compare test_numbered_coverage test_compact_xruns test_compact_gaps test_lite_steady_edges test_probe_relink.PlaybackHintTests test_repeat_clocks test_worker_trace_pair test_fixture_iterations test_full_hd_cycles test_full_hd_capture test_fixture_steps test_fixture_callback_report test_clock_rejections test_fixture_intact test_fixture_intact_report test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/read" | sed 's/^/::notice::/'
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
         timeout-minutes: 6
         shell: bash
@@ -29,222 +39,39 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Check packet and lock reports
-        shell: bash
-        working-directory: benches
+      - name: Verify the saved report and interactive setting
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- rejected_repeat_after_gap --test-threads=1
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- rejected_repeat_after_gap audio_report::preview_clipboard:: --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+
+
+      - name: Verify Lite preview formatting
+        if: always()
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Withhold two system packets on opposite sides of the three second split
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          def insert(file, marker, body):
-              path=Path(file)
-              s=path.read_text()
-              assert s.count(marker)==1
-              path.write_text(s.replace(marker,body+marker))
-          insert("apps/studio-cli/src/audio_probe.rs","            // Only the first packet per input may start a new sequence.", """
-                      static LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                      if i == 0 && self.levels.control.waiting()
-                          && self.levels.control.probe_mix_length() >= 153600
-                          && !LATE.swap(true,std::sync::atomic::Ordering::Relaxed) {
-                          return;
-                      }
-                      static OMIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                      if i == 0 && self.levels.control.waiting()
-                          && self.levels.control.probe_mix_length() >= 48000
-                          && !OMIT.swap(true,std::sync::atomic::Ordering::Relaxed) {
-                          return;
-                      }
-          """)
-          insert("apps/desktop/src/main.rs","        let key = if monitored.is_none() && ready {","""
-                  if ready && monitored.is_none() {
-                      let c=desktop.recorder.control().unwrap();
-                      assert!(c.waiting());
-                      let through=c.probe_mix_length();
-                      let fixed=c.fixed_input_packet_frames();
-                      let (frame,_)=draw(&ctx,&mut desktop,None,false);
-                      if through < 72000 {
-                          std::thread::sleep(Duration::from_millis(12));
-                          continue;
-                      }
-                      let changed = std::env::var_os("CHECK_PREVIEW_CHANGE").is_some();
-                      let n=desktop.recorder.control().unwrap().latest_input_packet_frames()[0].unwrap();
-                      assert!(matches!(n,128|512));
-                      let loss=desktop.recorder.missing;
-                      assert!(loss[0] >= n);
-                      let packet=desktop.recorder.control().unwrap().input_packet_lengths();
-                      let history=audio_report::steady::preview_history(packet,loss,through);
-                      let label = if changed {"Packet size changed, latest"} else {"Fixed packet size so far"};
-                      let expected=format!("System audio  ·  {label} {n} frames");
-                      assert_eq!(history.lines().next(), Some(expected.as_str()));
-                      assert_eq!(fixed, if changed {[None;2]} else {[Some(n);2]});
-                      let note="The latest packet size may differ from the size at the gap.";
-                      let (hover,live)=audio_report::preview_clipboard::copy(&desktop,true);
-                      for text in [&hover,&live] {
-                          assert!(text.contains(&expected));
-                          assert_eq!(text.contains(note),changed);
-                      }
-                      assert!(live.contains("Live snapshot."));
-                      assert!(hover.contains("Requested per input"));
-                      let expected=format!("received {n} frames per packet, with 960 frames requested");
-                      let warnings=frame.shapes.iter().filter_map(|item| match &item.shape {
-                          egui::Shape::Text(t) if t.galley.text().contains("Preview had gaps.") => Some(t.galley.text()),
-                          _ => None,
-                      }).collect::<Vec<_>>();
-                      if changed {
-                          assert!(warnings.is_empty());
-                      } else {
-                          assert_eq!(warnings.len(),1);
-                          assert!(warnings[0].contains(&expected) && !warnings[0].starts_with("The microphone"));
-                      }
-                      let signal=desktop.recorder.control().unwrap().clone();
-                      let shown=desktop.recorder.preview_loss;
-                      assert!(shown.through<144000);
-                      audio_report::preview_clipboard::check_counts(&live,shown);
-                      while signal.probe_mix_length()<168000 {
-                          assert!(Instant::now()<deadline);
-                          std::thread::sleep(Duration::from_millis(5));
-                      }
-                      assert_eq!(desktop.recorder.preview_loss,shown);
-                      signal.stop();
-                      while desktop.recorder.control().is_some() {
-                          assert!(Instant::now() < deadline);
-                          desktop.recorder.poll();
-                          std::thread::sleep(Duration::from_millis(5));
-                      }
-                      assert_eq!(signal.frames(),0);
-                      assert_eq!(desktop.recorder.outcome,Some(Outcome::Cancelled));
-                      let snapshot=signal.preview_loss().unwrap();
-                      let final_history=audio_report::steady::preview_history(signal.input_packet_lengths(),snapshot.missing,snapshot.through);
-                      assert!(!final_history.is_empty());
-                      let (_,last)=audio_report::preview_clipboard::copy(&desktop,false);
-                      assert!(last.contains("Cancelled preview.") && !last.contains("Live snapshot"));
-                      assert!(last.contains(&final_history));
-                      assert_eq!(last.contains(note),changed);
-                      assert!(last.contains(&audio_report::audio_time(snapshot.through)));
-                      audio_report::preview_clipboard::check_counts(&last,snapshot);
-                      let first=snapshot.first_three_seconds.unwrap();
-                      assert!(first.missing[0]>=loss[0]);
-                      assert!(snapshot.missing[0]>=first.missing[0]+n);
-                      assert!(snapshot.through>shown.through);
-                      assert!(!live.contains("After 3 s"));
-                      desktop.select_source();
-                      let second=desktop.recorder.control().unwrap().clone();
-                      assert!(second.waiting() && !second.stop_requested());
-                      assert!(desktop.recorder.last_preview_report.is_none());
-                      assert_eq!(desktop.recorder.preview_loss,Default::default());
-                      while second.probe_mix_length()<24000 || desktop.texture.is_none() {
-                          assert!(Instant::now()<deadline);
-                          let _=draw(&ctx,&mut desktop,None,false);
-                          assert!(desktop.recorder.control().is_some());
-                          assert!(desktop.recorder.last_preview_report.is_none());
-                          std::thread::sleep(Duration::from_millis(10));
-                      }
-                      let other=if n==512 {128} else {512};
-                      assert_eq!(second.latest_input_packet_frames(),[Some(other);2]);
-                      second.stop();
-                      assert!(desktop.recorder.last_preview_report.is_none());
-                      while desktop.recorder.control().is_some() {
-                          assert!(Instant::now() < deadline);
-                          desktop.recorder.poll();
-                          std::thread::yield_now();
-                      }
-                      assert_eq!(desktop.recorder.outcome,Some(Outcome::Cancelled));
-                      assert_eq!(second.frames(),0);
-                      println!("Lite cancelled packet {n} {} {} {} {other}",loss[0],snapshot.missing[0],snapshot.through);
-                      return;
-                  }
-          """)
-          insert("apps/desktop/src/main.rs","        if early && uploaded {","""
-                  if desktop.recorder.frames>0 {
-                      assert!(!output.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Text(t)
-                          if t.galley.text().contains("Preview had gaps."))));
-                  }
-          """)
-          insert("benches/lite_compare.py","        first = first_partial(folder, wait)","""
-                  if "CHECK_PREVIEW_CHANGE" in os.environ:
-                      time.sleep(.31)
-                      set_period(128 if row["lite_compare"]==512 else 512)
-                      time.sleep(.21)
-                      set_period(row["lite_compare"])
-                  again=connect(graph[NODES[1]][1])
-                  assert all(again[k][1]!=graph[k][1] for k in NODES)
-                  if proc.wait(timeout=28):
-                      raise ValueError("cancel trial failed")
-                  assert not list(folder.rglob("*.mp4"))
-                  log.seek(0)
-                  snap,=re.findall(r"^Lite cancelled packet ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)$",log.read(),re.M)
-                  row["first_preview"]=list(map(int,snap))
-                  return
-          """)
-          PY
-          rustfmt --edition 2024 --config skip_children=true --emit stdout apps/desktop/src/main.rs >/dev/null
-      - name: Format the comparison
-        run: |
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report/steady.rs apps/desktop/src/audio_report/preview_clipboard.rs | tee "$RUNNER_TEMP/fmt" || {
-            head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
+          rustfmt --edition 2024 --check apps/desktop/src/audio_report/steady.rs apps/desktop/src/audio_report/preview_clipboard.rs | tee "$RUNNER_TEMP/format" || {
+            head -50 "$RUNNER_TEMP/format" | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           }
-      - name: Build Lite with release optimizations
+      - name: Review changed Rust blocks in the reduced snapshot
+        if: always()
         run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- fixed_packet_lengths_exclude
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
-
-          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Validate live and retained reports without publishing an MP4
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_compare import run
-          import os
-          errors=0
-          for n,next_n,changed in ((512,128,False),(128,512,False),(512,128,True),(128,512,True)):
-              if changed: os.environ["CHECK_PREVIEW_CHANGE"]="1"
-              else: os.environ.pop("CHECK_PREVIEW_CHANGE",None)
-              try:
-                  row=run(Path("/lite"),Path("/portal"),n,repeat_period=next_n,uninterrupted=True)
-                  assert row["first_preview"][0]==n and row["first_preview"][4]==next_n
-                  result=[row["first_preview"]]
-                  print("::notice::case",n,changed,json.dumps(result),flush=True)
-              except Exception as exc:
-                  errors+=1
-                  print("::error::case",n,changed,type(exc).__name__,str(exc)[:160],[(Path(q.filename).name,q.lineno) for q in traceback.extract_tb(exc.__traceback__)[-5:]],flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
-            exit 1
-          fi
+          python3 - <<'PY'
+          import subprocess as sp,difflib,pathlib
+          for name in ("apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/control.rs","apps/desktop/src/audio_report.rs"):
+              before=pathlib.Path(name).read_text().splitlines()
+              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
+              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
+                  if tag=="equal":continue
+                  if any(x in "\n".join(before[max(0,i-2):j+2]) for x in ("RepeatComparison","first_repeat","first rejected repeat","First rejected repeat","counts.left_differs","read_first","identical,")):
+                      print("::error::",name,i,repr(after[k:l])[:400])
+                      raise SystemExit(1)
+          PY

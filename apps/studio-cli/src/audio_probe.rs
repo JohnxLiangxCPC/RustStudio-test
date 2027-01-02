@@ -805,6 +805,7 @@ struct Dispatch {
     previous_accepted: bool,
     returned_after_gap: bool,
     rejected_repeat_after_gap: u64,
+    first_repeat: Option<crate::RepeatComparison>,
     rejected: Option<studio_core::audio::RejectionStats>,
     // Equal, different and unavailable stereo frames at rejection time.
     repeat_positions: Option<[u64; 3]>,
@@ -829,6 +830,7 @@ impl Dispatch {
         crate::DequeueTiming {
             packets: self.native.packets,
             rejected_repeat_after_gap: self.rejected_repeat_after_gap,
+            first_repeat: self.first_repeat,
             late: self.native.late,
             late_with_gap: self.native.late_gaps,
             delivery_late: delivery.late,
@@ -894,6 +896,9 @@ impl EndpointStats {
                 "{name} rejected repeated starts immediately after one-packet gaps: {}",
                 dispatch.rejected_repeat_after_gap
             )?;
+            if let Some(first) = dispatch.first_repeat {
+                writeln!(out, "{name} first rejected repeat vs buffered audio: {first}")?;
+            }
             if let Some([equal, different, unavailable]) = dispatch.repeat_positions {
                 writeln!(
                     out,
@@ -1114,11 +1119,29 @@ impl EndpointStats {
                             before,
                             *counts,
                         );
+                        self.dispatch
+                            .first_repeat
+                            .get_or_insert(crate::RepeatComparison {
+                                equal: changes[0],
+                                different: changes[1],
+                                unavailable: changes[2],
+                            });
                         let positions = self.dispatch.repeat_positions.get_or_insert_default();
                         for (total, delta) in positions.iter_mut().zip(changes) {
                             *total += delta;
                         }
                     }
+                } else if rejected_repeat && self.dispatch.first_repeat.is_none() {
+                    // The accepted return bounds this one-off read by the input
+                    // clock's packet limit. Never allocate a trace or rewrite PCM.
+                    let mut counts = studio_core::audio::RejectionStats::default();
+                    buffer.compare_rejected(first, samples, &mut counts);
+                    let different = counts.left_differs + counts.right_differs + counts.both_differ;
+                    self.dispatch.first_repeat = Some(crate::RepeatComparison {
+                        equal: counts.equal,
+                        different,
+                        unavailable: length - counts.equal - different,
+                    });
                 }
             }
         }
@@ -1127,10 +1150,11 @@ impl EndpointStats {
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 #[test]
-fn rejected_repeat_after_gap_compares_only_unread_frames_when_tracing() {
+fn rejected_repeat_after_gap_compares_first_packet_with_and_without_tracing() {
     use studio_core::audio::{ClockedInput, FRAMES};
     for (traced, read_first, expected) in [
         (false, false, None),
+        (false, true, None),
         (true, false, Some([32, 96, 0])),
         (true, true, Some([0, 0, 128])),
     ] {
@@ -1153,10 +1177,14 @@ fn rejected_repeat_after_gap_compares_only_unread_frames_when_tracing() {
         stats.observe(&mut input, 256, &pcm, false);
         assert_eq!(stats.rejected_frames, 256);
         assert_eq!(stats.dispatch.repeat_positions, expected);
+        let first = stats.timing().dequeue.unwrap().first_repeat.unwrap();
+        let actual = [first.equal, first.different, first.unavailable];
+        assert_eq!(actual, if read_first { [0, 0, 128] } else { [32, 96, 0] });
         let mut text = Vec::new();
         stats.write_dequeue(&mut text, "microphone").unwrap();
         let text = String::from_utf8(text).unwrap();
         assert_eq!(text.contains("rejected repeat positions:"), traced);
+        assert!(text.contains(&format!("first rejected repeat vs buffered audio: {first}")));
         if !read_first {
             stats.observe(&mut input, 384, &pcm, false);
             assert_eq!(input.read(0, &mut block), FRAMES - 128);
@@ -1164,6 +1192,13 @@ fn rejected_repeat_after_gap_compares_only_unread_frames_when_tracing() {
         assert_eq!(block[..128], pcm);
         assert_eq!(block[128..256], [[0.0; 2]; 128]);
         assert_eq!(block[256..384], pcm);
+        stats.observe(&mut input, 640, &pcm, false);
+        stats.observe(&mut input, 896, &pcm, false);
+        stats.observe(&mut input, 896, &pcm, false);
+        let timing = stats.timing().dequeue.unwrap();
+        assert_eq!(timing.rejected_repeat_after_gap, 2);
+        assert_eq!(timing.first_repeat, Some(first));
+        assert_eq!(stats.dispatch.repeat_positions.is_some(), traced);
     }
 }
 
@@ -1178,7 +1213,9 @@ fn rejected_repeat_after_gap_requires_three_adjacent_equal_sized_packets() {
         }
         let mut text = Vec::new();
         stats.write_dequeue(&mut text, "microphone").unwrap();
-        let count = stats.timing().dequeue.unwrap().rejected_repeat_after_gap;
+        let timing = stats.timing().dequeue.unwrap();
+        let count = timing.rejected_repeat_after_gap;
+        assert_eq!(timing.first_repeat.is_some(), count > 0);
         let output = String::from_utf8(text).unwrap();
         assert_eq!(output.contains("rejected repeated starts"), count > 0);
         (count, stats.stamps.gaps, stats.rejected_frames)
@@ -3001,6 +3038,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             backlog_packets: 1,
             peak_buffers: 1,
             rejected_repeat_after_gap: 0,
+            first_repeat: None,
         })
     );
 }
