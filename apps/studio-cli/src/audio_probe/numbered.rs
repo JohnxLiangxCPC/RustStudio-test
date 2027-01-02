@@ -5,6 +5,7 @@ mod channels;
 mod mixed;
 #[cfg(test)]
 mod playout;
+mod reads;
 mod runs;
 mod steps;
 pub(super) use steps::Steps;
@@ -99,7 +100,8 @@ impl Trace {
             Mode::Packets(trace) => trace.write(out),
             Mode::Blocks(trace, mixed) => {
                 trace.write(out)?;
-                mixed.write(out)
+                mixed.write(out)?;
+                mixed.reads.write(out)
             }
         }
     }

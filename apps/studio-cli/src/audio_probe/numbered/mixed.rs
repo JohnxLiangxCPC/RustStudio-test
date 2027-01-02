@@ -11,6 +11,7 @@ struct Gap {
 }
 
 pub(super) struct Mixed {
+    pub(super) reads: super::reads::Reads,
     gaps: Vec<Gap>,
     frames: u64,
     next: Option<u64>,
@@ -21,6 +22,7 @@ pub(super) struct Mixed {
 impl Mixed {
     pub(super) fn new() -> Self {
         Self {
+            reads: super::reads::Reads::new(),
             gaps: Vec::with_capacity(super::LIMIT),
             frames: 0,
             next: None,
@@ -34,6 +36,7 @@ impl Mixed {
             self.incomplete = true;
             return;
         }
+        self.reads.observe(pcm, coverage);
         self.next = first.checked_add(FRAMES as u64);
         let base = self.frames;
         self.frames += FRAMES as u64;
