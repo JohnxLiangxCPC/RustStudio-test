@@ -1,7 +1,7 @@
-name: Keep packet evidence and report each failed recording independently
+name: Trace natural gaps and clock refusals through loaded playback
 on:
   push:
-    branches: [probe/audit-split-1001-20270102]
+    branches: [probe/unforced-returns-1002-20270102]
 permissions:
   contents: read
 env:
@@ -64,13 +64,13 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for ms in 14 14 14; do
-                opt="--audio-server-pause-ms $ms --extra-encoder-fps 30 --extra-encoder-nice 0"
+              for mode in absent connect connect absent; do
+                opt="--trace-encoder --rejoin-check $mode --extra-encoder-fps 30 --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -85,44 +85,42 @@ jobs:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_native import inspect
           from fixture_admission import review
-          from fixture_repeat import pause_coverage
-          from fixture_recovery import recovery
-          assert len(rows)==3
+          from collections import Counter
+          assert len(rows)==4
           errors=0
-          for num,r in enumerate(rows,1):
-              ms=14
+          for num,(r,mode) in enumerate(zip(rows,("absent","connect","connect","absent")),1):
+              u=r.get("rejoin",{}).get("workers",{})
               c=r.get("capture",{})
-              h=r.get("audio_server_pause",{})
-              failure=r.get("discontinuity",{}).get("unaligned",{})
-              print("::notice::capture",num,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),failure.get("repeated_edges"),failure.get("xruns"),r.get("rejected_mix"),h.get("observed_ns"),h.get("mix_interval"))
+              print("::notice::capture",num,mode,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"),r.get("pre_gain_labels",{}).get("refused"))
               try:
-                  assert h["requested_ms"]==ms
-                  if len(r.get("files",[]))!=7:
-                      print("::notice::incomplete",num,r.get("packet_stage"),r.get("pre_gain_labels",{}).get("pause"))
-                      raise ValueError("incomplete file verification")
+                  assert "audio_server_pause" not in r and u["status"]=="observed" and r["rejoin"]["mode"]==mode
+                  assert len(r["files"])==7
                   q=inspect(r)
                   admission=review(r)
-                  p=pause_coverage(r)
-                  a=recovery(r)
                   seen=r["pre_gain_labels"]
-                  pause=seen["pause"]
-                  def changes(window):
-                      return [[x["server"][1],x["capture"][1]] if x else None for x in (window["inner"], window["outer"])]
-                  bounds=[changes(h["workers"][phase]) for phase in ("before","during","after")]
-                  first,last=h["mix_interval"]
-                  near={n:[[g["raw_end"]-last,g["gap_frames"],g["xrun_delta"],g["wait_ns"],g["accepted"]] for g in q["tracks"][n]["rows"] if g["raw_end"]>first and g["raw_end"]-g["gap_frames"]<last] for n in ("system","microphone")}
-                  print("::notice::mix",num,q["mix"],p["encoder"],p["during"],a["mixer"],a["independent"]["delay"],a["continuous"]["delay"],bounds,near,h["resume_ns"])
-                  print("::notice::labels",num,p["refusals"],seen["totals"],pause,seen["refused"][:5],[(x["packet"],x["positions"]["start"],x["positions"]["within"],x["read"]["both"]) for x in r["stereo_returns"]["system"]["returns"]+r["stereo_returns"]["system"]["other_runs"]][:8])
-                  assert sum(seen["totals"].values())==2880000 and sum(pause["after"].values())==48000
-                  assert pause["during"].get("missing",0)==p["during"]["shared"]+p["during"]["system_only"]
-                  for n in ("system","microphone"):
-                      check=p["refusals"][n]
-                      assert len(check["rows"])==admission[n]["rejected"]
-                      assert 0<=check["missing"]<=check["positions"]<=last-first
-                      assert check["positions"]<=sum(row["overlap"] for row in check["rows"])
+                  assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==admission["system"]["rejected"]
-                  if pause["stable"] is not None:
-                      assert pause["first"]<=pause["stable"] and a["mixer"]["system"]<=pause["stable"]
+                  reported={}
+                  for n in ("system","microphone"):
+                      windows=u["gap_windows"][n]
+                      edges=[e for e in r["fixture_steps"][n]["edges"] if "gap" in e]
+                      totals=Counter()
+                      details=[]
+                      for i,(g,e) in enumerate(zip(windows,edges,strict=True)):
+                          assert g["packet"]==e["packet"] and g["step"]==e["cycle"]
+                          x=g["xruns"][n]
+                          if e["xrun_delta"] is not None and x:
+                              assert x["minimum"]<=e["xrun_delta"]<=x["maximum"]
+                          totals[g["paired"],"unknown" if not x else "rise" if x["minimum"] else "ambiguous" if x["maximum"] else "flat"]+=1
+                      for row in admission[n]["rows"]:
+                          neighbors=[]
+                          for k in row["neighbors"]:
+                              i=k["gap"]
+                              g,e=windows[i],edges[i]
+                              neighbors.append([k["role"],i,e["offset"],e["wait_ns"],g.get("wait_bounds_ns"),{key:[v["minimum"],v["maximum"]] if v else None for key,v in g["xruns"].items()}])
+                          details.append([row["packet"],row["start_step"],row["cycle_step"],row["mix_overlap"],neighbors])
+                      reported[n]=[dict(totals),details]
+                  print("::notice::gaps",num,q["mix"],seen["totals"],reported)
               except Exception as exc:
                   print("::error::take",num,type(exc).__name__,str(exc)[:120])
                   errors+=1

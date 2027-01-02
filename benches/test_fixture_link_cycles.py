@@ -89,6 +89,43 @@ class LinkCycles(TestCase):
         with self.assertRaises(ValueError):
             deliveries(log.replace("1 retained, 0 omitted,", "1 retained, 1 omitted,"), TARGET, sizes=sizes)
 
+    def test_gap_counter_bounds_and_waits_share_the_return_interval(self):
+        from fixture_link_cycles import gap_windows
+        from numbered_route import ROLES
+        from worker_trace_pair import _counter_rows
+        raw = records([*range(48), *range(47, 134)])
+        for item in raw[48*7:]:
+            if item.get("name") == ROLES["system"]:
+                item["xrun_count"] += 1
+        lo, hi = 1_000_000, 335_000_000
+        samples = _counter_rows(raw, lo, hi, allow_equal=True, nodes=ROLES.values())
+        timeline = Timeline([(i*10**6, i*10**6+500, (i, 2*i, i), (i, 3*i, i)) for i in range(360)])
+        text = ("system gap trace: 1 intervals, 0 omitted\n"
+                "system gap cycles: 5760 to 6016, missing 128 input frames\n"
+                "system gap native: 0 packet 15 driver 256, available 1 to 1\n"
+                "microphone gap trace: 1 intervals, 0 omitted\n"
+                "microphone gap cycles: 0 to 256, missing 128 input frames\n"
+                "microphone gap native: 0 packet 1 driver 256, available 1 to 1\n")
+
+        def read(log):
+            sizes = {name: dict(packets=20) for name in ("system", "microphone")}
+            return gap_windows(log, sizes, samples, timeline, lo, hi)
+
+        data = read(text)
+        row, = data["system"]
+        self.assertEqual((row["packet"], row["step"], row["paired"]), (15, 256, "short_short"))
+        self.assertEqual(row["xruns"]["system"], dict(minimum=0, maximum=1, observations=[1, 2]))
+        self.assertEqual(row["xruns"]["microphone"], dict(minimum=0, maximum=0, observations=[1, 2]))
+        self.assertEqual(row["wait_bounds_ns"], dict(server=[8, 14], capture=[12, 21]))
+        self.assertIsNone(data["microphone"][0]["paired"])
+        self.assertIsNone(data["microphone"][0]["xruns"]["microphone"])
+        same = read(text.replace("5760 to", "6016 to"))["system"][0]
+        self.assertIsNone(same["paired"])
+        self.assertIsNone(same["xruns"]["system"])
+        for bad in ("packet 20", "packet 0", "missing"):
+            with self.assertRaises(ValueError):
+                read(text.replace("packet 15", bad))
+
     def test_window_and_incomplete_evidence(self):
         self.assertEqual(len(deliveries(LOG.replace("cycle 6144", "cycle 1200"), TARGET)), 1)
         self.assertFalse(deliveries(LOG.replace("cycle 6144", "cycle 15600"), TARGET))

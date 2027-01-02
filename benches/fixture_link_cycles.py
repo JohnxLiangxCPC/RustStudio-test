@@ -50,6 +50,40 @@ def deliveries(text, target, *, window=None, sizes=None):
     return rows
 
 
+def paired_waits(timeline, lower, upper, a, b):
+    bounds = interval(timeline, lower, upper, cycle_reference_ns(a), cycle_reference_ns(b),
+                      PACKET, ROUNDING_NS)
+    if not bounds:
+        return dict(paired=None)
+    return dict(paired=bounds["pair"], wait_bounds_ns={
+        key: [bounds[k][key][1] if bounds[k] else None for k in ("inner", "outer")]
+        for key in ("server", "capture")})
+
+
+def gap_windows(text, sizes, samples, timeline, lower, upper):
+    """Keep every native return in order, even when its endpoints cannot be resolved."""
+    from recording_xruns import gap_history
+
+    result = {}
+    for name in TRACKS:
+        pairs = [(int(a), int(b)) for a, b in gap_history(text, name)[0]]
+        indices = re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", text, re.M)
+        counts = {role: _gap_counter_bounds(samples, lower, upper, pairs, node)
+                  for role, node in ROLES.items()} if pairs else {}
+        rows = result[name] = []
+        last = 0
+        for i, ((a, b), (index, packet)) in enumerate(zip(pairs, indices, strict=True)):
+            packet = int(packet)
+            if int(index) != i or not last < packet < sizes[name]["packets"] or max(a, b) >= 2**64:
+                raise ValueError("invalid native gap endpoint")
+            last = packet
+            # A repeated driver tick can have multiple counter values.
+            # Do not select one or extrapolate to the next packet.
+            rows.append(dict(packet=packet, step=b-a, xruns={k: v[i] for k, v in counts.items()},
+                             **paired_waits(timeline, lower, upper, a, b)))
+    return result
+
+
 def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
     """Only use observations with stable identities and exact delivery endpoints."""
     start, stop = window or (target-BEFORE, target+AFTER)
@@ -62,13 +96,7 @@ def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
     lower, upper = start-guard, stop+guard
     result = dict(window_ns=[start-target, stop-target], events=[row for _, row in events])
     for (a, b), row in events:
-        bounds = interval(timeline, lower, upper, cycle_reference_ns(a), cycle_reference_ns(b),
-                          PACKET, ROUNDING_NS)
-        row["paired"] = bounds["pair"] if bounds else None
-        if bounds:
-            row["wait_bounds_ns"] = {
-                key: [bounds[k][key][1] if bounds[k] else None for k in ("inner", "outer")]
-                for key in ("server", "capture")}
+        row.update(paired_waits(timeline, lower, upper, a, b))
     try:
         samples = _counter_rows(records, lower, upper, allow_equal=True, nodes=ROLES.values())
     except ProfileBreak:
@@ -90,6 +118,7 @@ def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
     if window is not None and sizes is not None:
         from fixture_playback import attach
         from fixture_playback_wait import compare
+        result["gap_windows"] = gap_windows(text, sizes, samples, timeline, lower, upper)
         attach(result, inner, records, text, sizes["system"])
         compare(result, inner, timeline)
     return result
