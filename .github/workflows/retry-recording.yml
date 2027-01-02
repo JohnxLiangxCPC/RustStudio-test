@@ -1,7 +1,7 @@
-name: Check final poll timing after the first 64 audio gaps
+name: Verify final poll coverage in reversed capture order
 on:
   push:
-    branches: [probe/tail-poll-1306-20270102]
+    branches: [probe/tail-poll-reverse-1307-20270102]
 permissions:
   contents: read
 env:
@@ -78,7 +78,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               slots=3
-              for mode in native inherited inherited native; do
+              for mode in inherited native native inherited; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
@@ -121,7 +121,7 @@ jobs:
               assert r["player_request"]==str(n)+"/48000"
               mode,condition,totals=recording_conditions(r)
               settings.add(condition)
-              assert mode==("native" if num in (1,4) else "inherited")
+              assert mode==("inherited" if num in (1,4) else "native")
               assert condition[1]==3
               result=[]
               for name in ["system","microphone"]:
@@ -394,7 +394,7 @@ jobs:
           assert len(settings)==1
           from capture_slice_report import compare
           report=compare(rows,compact=True)
-          assert report["first"]=="native"
+          assert report["first"]=="inherited"
           metrics=["missing","missing_before","missing_worker","missing_after","missing_boundary","missing_unanchored","shared","shared_worker","shared_worker_gap_flat","shared_worker_gap_rise","shared_worker_gap_uncertain","system_worker_xruns","microphone_worker_xruns","wait_ms_per_second"]
           for mode in ("inherited","native"):
               data=report[mode]
